@@ -1,0 +1,6 @@
+{
+  "name": "OuchLive",
+  "description": "Connect & make friends with expert consultants on OuchLive. Free preview limits, flat rate pricing, secure GPay integrations, and extreme private calls protected with screen security.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
