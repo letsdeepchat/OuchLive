@@ -456,16 +456,20 @@ fun HomeScreenContent(
 
         // Radar Scan Overlap Matching View overlay
         if (showMatchRadar) {
-            MatchRadarOverlay(
-                userProfile = userProfile,
-                experts = experts,
-                matchType = matchTypeState,
-                onMatchFound = { activeMatch ->
+            val isSearchingLive by viewModel.isSearchingLive.collectAsState()
+            LaunchedEffect(isSearchingLive) {
+                if (!isSearchingLive) {
                     showMatchRadar = false
-                    navController.navigate("calling/${activeMatch.id}?mode=${matchTypeState}&isRandom=true")
-                },
+                }
+            }
+
+            MatchRadarOverlay(
+                viewModel = viewModel,
+                matchType = matchTypeState,
                 onCancel = {
                     showMatchRadar = false
+                    // Reset matchmaking pools
+                    viewModel.resetCallState()
                 }
             )
         }
@@ -959,14 +963,13 @@ fun HomeScreenContent(
 
 @Composable
 fun MatchRadarOverlay(
-    userProfile: UserProfile,
-    experts: List<Expert>,
+    viewModel: OuchLiveViewModel,
     matchType: String,
-    onMatchFound: (Expert) -> Unit,
     onCancel: () -> Unit
 ) {
+    val userProfile by viewModel.userProfile.collectAsState()
     var step by remember { mutableStateOf(0) }
-    var matchedExpert by remember { mutableStateOf<Expert?>(null) }
+    val isSearchingLive by viewModel.isSearchingLive.collectAsState()
 
     val infiniteTransition = rememberInfiniteTransition(label = "radar")
     val radarPulse by infiniteTransition.animateFloat(
@@ -979,42 +982,21 @@ fun MatchRadarOverlay(
         label = "pulse"
     )
 
-    LaunchedEffect(experts) {
-        // Find best local overlap Match
-        val onlineConsultants = experts.filter { it.isOnline }
-        val pool = if (onlineConsultants.isNotEmpty()) onlineConsultants else experts
+    LaunchedEffect(Unit) {
+        viewModel.triggerLiveMatchmaking(matchType)
+    }
 
-        // 1. Search for city location overlap
-        var match = pool.firstOrNull {
-            it.city.contains(userProfile.place, ignoreCase = true) ||
-            userProfile.place.contains(it.city, ignoreCase = true)
+    // Interactive step loader simulation to match matchmaking search loop
+    LaunchedEffect(isSearchingLive) {
+        if (isSearchingLive) {
+            step = 1
+            delay(1500)
+            step = 2
+            delay(2000)
+            step = 3
+            delay(2000)
+            step = 4
         }
-
-        // 2. Fallback to spoken language matching
-        if (match == null) {
-            match = pool.firstOrNull {
-                it.language.contains(userProfile.language, ignoreCase = true) ||
-                userProfile.language.contains(it.language, ignoreCase = true)
-            }
-        }
-
-        // 3. Absolute fallback
-        if (match == null) {
-            match = pool.randomOrNull()
-        }
-
-        matchedExpert = match
-
-        delay(800)
-        step = 1
-        delay(900)
-        step = 2
-        delay(800)
-        step = 3
-        delay(1200)
-        step = 4
-        delay(1000)
-        match?.let { onMatchFound(it) }
     }
 
     Box(
@@ -1082,7 +1064,7 @@ fun MatchRadarOverlay(
             )
 
             Text(
-                text = "Connecting users via place & language alignment",
+                text = "Connecting live users across physical locations",
                 fontSize = 12.sp,
                 color = Color.White.copy(alpha = 0.5f),
                 modifier = Modifier.padding(top = 4.dp, bottom = 24.dp)
@@ -1123,7 +1105,7 @@ fun MatchRadarOverlay(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Seeking overlap for location: '${userProfile.place}'...",
+                        text = "Seeking overlap for location: '${userProfile?.place ?: "Online"}'...",
                         fontSize = 13.sp,
                         color = if (step >= 2) Color.White else Color.White.copy(alpha = 0.4f)
                     )
@@ -1141,7 +1123,7 @@ fun MatchRadarOverlay(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = "Filtering spoken language match: '${userProfile.language}'...",
+                        text = "Filtering gender interests: '${userProfile?.interestedIn ?: "Any"}'...",
                         fontSize = 13.sp,
                         color = if (step >= 3) Color.White else Color.White.copy(alpha = 0.4f)
                     )
@@ -1159,7 +1141,7 @@ fun MatchRadarOverlay(
                     )
                     Spacer(modifier = Modifier.width(8.dp))
                     Text(
-                        text = if (matchedExpert != null) "Overlapping Match Found: ${matchedExpert?.name} ✨" else "Searching pool...",
+                        text = if (step >= 4) "Establishing peer signal room..." else "Searching pool...",
                         fontSize = 13.sp,
                         fontWeight = if (step >= 4) FontWeight.Bold else FontWeight.Normal,
                         color = if (step >= 4) Color(0xFF2DD4BF) else Color.White.copy(alpha = 0.4f)
@@ -1263,8 +1245,10 @@ fun ExpertCard(
                     // Expert Details
                     Column(modifier = Modifier.weight(1f)) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
+                            // Truncate name after 10 characters so it fits on a single line uniformly
+                            val displayName = if (expert.name.length > 10) expert.name.take(10) else expert.name
                             Text(
-                                text = expert.name,
+                                text = displayName,
                                 fontWeight = FontWeight.Black,
                                 fontSize = 18.sp,
                                 color = MaterialTheme.colorScheme.onSurface,
@@ -1303,9 +1287,10 @@ fun ExpertCard(
                     }
 
                     // Score indicator on top right inside card
+                    val nativeLanguage = expert.language.split("&", ",", "and", "/").firstOrNull()?.trim() ?: expert.language
                     Column(horizontalAlignment = Alignment.End) {
                         Text(
-                            text = expert.language,
+                            text = nativeLanguage,
                             color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
                             fontWeight = FontWeight.SemiBold,
                             fontSize = 12.sp
@@ -1345,98 +1330,117 @@ fun ExpertCard(
 
                 Spacer(modifier = Modifier.height(12.dp))
 
-                // Bottom Call Now button and status label
+                // Bottom Call Now button and status label in a beautifully fitting single row
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally)
                 ) {
-                    // Status Badge (Online / Busy)
+                    // Status Badge (Online / Busy) in a perfect cylinder matching others
                     Box(
                         modifier = Modifier
-                            .clip(RoundedCornerShape(12.dp))
+                            .height(34.dp)
+                            .weight(1f)
+                            .clip(RoundedCornerShape(20.dp))
                             .background(
                                 if (expert.isBusy) Color(0xFFFFB020).copy(alpha = 0.15f)
                                 else Color(0xFF10B981).copy(alpha = 0.15f)
                             )
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
+                            .border(1.dp, if (expert.isBusy) Color(0xFFFFB020).copy(alpha = 0.3f) else Color(0xFF10B981).copy(alpha = 0.3f), RoundedCornerShape(20.dp)),
+                        contentAlignment = Alignment.Center
                     ) {
                         Text(
                             text = if (expert.isBusy) "Busy" else "Online",
                             color = if (expert.isBusy) Color(0xFFD97706) else Color(0xFF047857),
                             fontWeight = FontWeight.Bold,
-                            fontSize = 12.sp
+                            fontSize = 11.sp
                         )
                     }
 
-                    Spacer(modifier = Modifier.weight(1f))
-
-                    // Direct flat-rate Booking Button
-                    IconButton(
+                    // Direct flat-rate Booking Button formatted in matching cylinder height and styling
+                    OutlinedButton(
                         onClick = onClickBook,
+                        shape = RoundedCornerShape(20.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            contentColor = MaterialTheme.colorScheme.primary
+                        ),
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
                         modifier = Modifier
-                            .size(36.dp)
-                            .clip(CircleShape)
-                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.08f))
-                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.2f), CircleShape)
                             .testTag("book_expert_icon_button_${expert.id}")
+                            .height(34.dp)
+                            .weight(1f)
                     ) {
-                        Text(
-                            text = "📅",
-                            fontSize = 15.sp
-                        )
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text(
+                                text = "📅",
+                                fontSize = 11.sp
+                            )
+                            Spacer(modifier = Modifier.width(3.dp))
+                            Text(
+                                text = "Book",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp
+                            )
+                        }
                     }
 
-                    // Chat Now Action Button (Outlined)
+                    // Chat Now Action Button (Outlined Cylinder)
                     OutlinedButton(
                         onClick = onClickChat,
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.outlinedButtonColors(
                             contentColor = MaterialTheme.colorScheme.primary
                         ),
-                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.5f)),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("chat_expert_button_${expert.id}")
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .testTag("chat_expert_button_${expert.id}")
+                            .height(34.dp)
+                            .weight(1f)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Forum,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
                                 text = "Chat",
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 11.sp
                             )
                         }
                     }
 
-                    // Call Now Action button (Filled)
+                    // Call Now Action button (Filled Cylinder)
                     Button(
                         onClick = onClickCall,
                         shape = RoundedCornerShape(20.dp),
                         colors = ButtonDefaults.buttonColors(
                             containerColor = MaterialTheme.colorScheme.primary
                         ),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("call_expert_button_${expert.id}")
+                        contentPadding = PaddingValues(horizontal = 8.dp),
+                        modifier = Modifier
+                            .testTag("call_expert_button_${expert.id}")
+                            .height(34.dp)
+                            .weight(1f)
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             Icon(
                                 imageVector = Icons.Default.Call,
                                 contentDescription = null,
                                 tint = Color.White,
-                                modifier = Modifier.size(14.dp)
+                                modifier = Modifier.size(12.dp)
                             )
-                            Spacer(modifier = Modifier.width(4.dp))
+                            Spacer(modifier = Modifier.width(3.dp))
                             Text(
-                                text = "Call/Speak",
+                                text = "Call",
                                 color = Color.White,
                                 fontWeight = FontWeight.Bold,
-                                fontSize = 13.sp
+                                fontSize = 11.sp
                             )
                         }
                     }

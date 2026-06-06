@@ -118,6 +118,10 @@ fun ProfileScreen(
                         horizontalAlignment = Alignment.CenterHorizontally
                     ) {
                         // Avatar image with light blue background
+                        val sharedPrefs = remember(context) { context.getSharedPreferences("OuchPrefs", android.content.Context.MODE_PRIVATE) }
+                        val userAvatarEmoji = sharedPrefs.getString("user_avatar_emoji", "👨‍💻") ?: "👨‍💻"
+                        val userAvatarUri = sharedPrefs.getString("user_avatar_uri", null)
+
                         Box(
                             modifier = Modifier
                                 .size(90.dp)
@@ -125,7 +129,16 @@ fun ProfileScreen(
                                 .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
                             contentAlignment = Alignment.Center
                         ) {
-                            Text("👨‍💻", fontSize = 54.sp)
+                            if (!userAvatarUri.isNullOrEmpty()) {
+                                coil.compose.AsyncImage(
+                                    model = userAvatarUri,
+                                    contentDescription = "User Avatar",
+                                    modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                    contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                )
+                            } else {
+                                Text(userAvatarEmoji, fontSize = 54.sp)
+                            }
                         }
 
                         Spacer(modifier = Modifier.height(16.dp))
@@ -137,6 +150,16 @@ fun ProfileScreen(
                             fontSize = 22.sp,
                             color = MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.testTag("profile_nickname")
+                        )
+
+                        Spacer(modifier = Modifier.height(2.dp))
+
+                        // Unique Anonymous Device ID
+                        Text(
+                            text = "OuchLive Secure Account ID: ${viewModel.deviceId}",
+                            fontSize = 11.sp,
+                            fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace,
+                            color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f)
                         )
 
                         Spacer(modifier = Modifier.height(4.dp))

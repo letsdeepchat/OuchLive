@@ -13,8 +13,10 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.CallEnd
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Headphones
 import androidx.compose.material.icons.filled.KeyboardArrowUp
 import androidx.compose.material.icons.filled.Mic
@@ -52,11 +54,13 @@ import kotlinx.coroutines.launch
 import coil.compose.AsyncImage
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.Close
+import com.example.ui.components.GoogleAdSenseInterstitialAd
 
 data class ChatMsg(
     val sender: String, // "user" or "expert"
     val text: String = "",
-    val imageUri: String? = null
+    val imageUri: String? = null,
+    val time: String = java.text.SimpleDateFormat("hh:mm a", java.util.Locale.getDefault()).format(java.util.Date())
 )
 
 @OptIn(ExperimentalAnimationApi::class)
@@ -74,12 +78,17 @@ fun CallingScreen(
     val isGenerating by viewModel.isGeneratingResponse.collectAsState()
     val userProfile by viewModel.userProfile.collectAsState()
 
+    val realTimeSessionId by viewModel.realTimeSessionId.collectAsState()
+    val rtMessages by viewModel.realTimeMessages.collectAsState()
+    val showInterstitialAd by viewModel.showInterstitialAd.collectAsState()
+
     val context = LocalContext.current
     val coroutineScope = rememberCoroutineScope()
     
     var inputMessageText by remember { mutableStateOf("") }
     var attachedImageUri by remember { mutableStateOf<String?>(null) }
     var isCompressingImage by remember { mutableStateOf(false) }
+    var activeZoomImageUri by remember { mutableStateOf<String?>(null) }
 
     val initialMsg = if (mode == "chat") {
         "Hello gorgeous! Our private connection is established. Chat session is active and completely secure. How are you doing tonight? 😊"
@@ -90,6 +99,21 @@ fun CallingScreen(
         mutableStateListOf<ChatMsg>(
             ChatMsg("expert", initialMsg)
         )
+    }
+
+    // Dynamic real-time message session synchronization
+    LaunchedEffect(rtMessages, realTimeSessionId) {
+        if (realTimeSessionId != null) {
+            chatMessages.clear()
+            if (rtMessages.isEmpty()) {
+                chatMessages.add(ChatMsg("expert", "Connection open! You are matched in real-time. Start chatting now! 💬"))
+            } else {
+                rtMessages.forEach { msg ->
+                    val senderRole = if (msg.senderId == viewModel.deviceId) "user" else "expert"
+                    chatMessages.add(ChatMsg(sender = senderRole, text = msg.text))
+                }
+            }
+        }
     }
 
     // Capture expert answer
@@ -128,13 +152,11 @@ fun CallingScreen(
                         withContext(Dispatchers.Main) {
                             attachedImageUri = uri.toString()
                             isCompressingImage = false
-                            Toast.makeText(context, "Image compressed smoothly under 1MB! (Quality optimized)", Toast.LENGTH_SHORT).show()
                         }
                     } else {
                         withContext(Dispatchers.Main) {
                             attachedImageUri = uri.toString()
                             isCompressingImage = false
-                            Toast.makeText(context, "Sticker loaded smoothly!", Toast.LENGTH_SHORT).show()
                         }
                     }
                 } catch (e: Exception) {
@@ -176,10 +198,22 @@ fun CallingScreen(
         )
     )
 
-    com.example.ui.components.AdaptiveContentContainer(
-        backgroundBrush = cosmicSlateGradient,
-        modifier = Modifier.testTag("calling_screen_root")
+    val focusManager = androidx.compose.ui.platform.LocalFocusManager.current
+    
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .clickable(
+                interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                indication = null
+            ) {
+                focusManager.clearFocus()
+            }
     ) {
+        com.example.ui.components.AdaptiveContentContainer(
+            backgroundBrush = cosmicSlateGradient,
+            modifier = Modifier.testTag("calling_screen_root")
+        ) {
         when (val state = callState) {
             // 1. CONNECTING OR ACTIVE VIEW SKELETON
             is OuchLiveViewModel.CallState.Connecting, is OuchLiveViewModel.CallState.Active -> {
@@ -201,88 +235,119 @@ fun CallingScreen(
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
-                        .padding(24.dp),
+                        .padding(if (mode == "chat") 12.dp else 24.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.SpaceBetween
                 ) {
                     // Header Area
-                    Column(
-                        horizontalAlignment = Alignment.CenterHorizontally,
-                        modifier = Modifier.padding(top = 24.dp)
-                    ) {
-                        Text(
-                            text = "Aouch!",
-                            fontWeight = FontWeight.Black,
-                            fontSize = 32.sp,
-                            fontFamily = FontFamily.Serif,
-                            color = Color.White
-                        )
-                        Spacer(modifier = Modifier.height(6.dp))
-                        Text(
-                            text = if (isConnected) {
-                                val minutes = callDuration / 60
-                                val seconds = callDuration % 60
-                                "Connected • " + String.format("%02d:%02d", minutes, seconds)
-                            } else "Connecting...",
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 16.sp,
-                            color = if (isConnected) Color(0xFF10B981) else Color(0xFFFFB020)
-                        )
-                        if (isConnected) {
+                    if (mode == "chat") {
+                        // WhatsApp style clean header with back button
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(16.dp))
+                                .background(Color.White.copy(alpha = 0.05f))
+                                .padding(horizontal = 8.dp, vertical = 10.dp)
+                                .testTag("compact_expert_chat_header"),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            IconButton(
+                                onClick = {
+                                    viewModel.endCall("Chat ended by user.")
+                                    navController.popBackStack()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                    contentDescription = "Back",
+                                    tint = Color.White
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(4.dp))
+                            // Avatar
+                            Box(
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Text(
+                                    text = expert.avatarEmoji,
+                                    fontSize = 24.sp
+                                )
+                            }
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = expert.name,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 16.sp,
+                                    color = Color.White
+                                )
+                                Text(
+                                    text = if (isGenerating) "typing..." else "online",
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = if (isGenerating) Color(0xFFFFB020) else Color(0xFF10B981)
+                                )
+                            }
+                            
+                            // Audio Call Icon
+                            IconButton(
+                                onClick = {
+                                    Toast.makeText(context, "Voice call connection requested with ${expert.name}", Toast.LENGTH_SHORT).show()
+                                },
+                                modifier = Modifier.size(36.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Call,
+                                    contentDescription = "Direct Call",
+                                    tint = Color.White.copy(alpha = 0.8f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    } else {
+                        // Normal voice call header
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            modifier = Modifier.padding(top = 24.dp)
+                        ) {
                             Text(
-                                text = "Rate: ₹${expert.pricePerMin}/min",
-                                fontWeight = FontWeight.SemiBold,
-                                color = Color.White.copy(alpha = 0.5f),
-                                fontSize = 13.sp,
-                                modifier = Modifier.padding(top = 2.dp)
+                                text = "OuchLive!",
+                                fontWeight = FontWeight.Black,
+                                fontSize = 32.sp,
+                                fontFamily = FontFamily.Serif,
+                                color = Color.White
                             )
+                            Spacer(modifier = Modifier.height(6.dp))
+                            Text(
+                                text = if (isConnected) {
+                                    val minutes = callDuration / 60
+                                    val seconds = callDuration % 60
+                                    "Connected • " + String.format("%02d:%02d", minutes, seconds)
+                                } else "Connecting...",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 16.sp,
+                                color = if (isConnected) Color(0xFF10B981) else Color(0xFFFFB020)
+                            )
+                            if (isConnected) {
+                                Text(
+                                    text = "Rate: ₹${expert.pricePerMin}/min",
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = Color.White.copy(alpha = 0.5f),
+                                    fontSize = 13.sp,
+                                    modifier = Modifier.padding(top = 2.dp)
+                                )
+                            }
                         }
                     }
 
-                    // Upper Area: Expert Portrait inside double pulsating rings or compact chat header
+                    // Upper Area: Expert Portrait is only shown for Voice Call mode, giving maximum screen depth to messaging canvas
                     if (mode == "chat") {
-                        Card(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(vertical = 12.dp)
-                                .testTag("compact_expert_chat_header"),
-                            shape = RoundedCornerShape(16.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.05f))
-                        ) {
-                            Row(
-                                modifier = Modifier
-                                    .padding(12.dp)
-                                    .fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .size(54.dp)
-                                        .clip(CircleShape)
-                                        .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Text(
-                                        text = expert.avatarEmoji,
-                                        fontSize = 32.sp
-                                    )
-                                }
-                                Spacer(modifier = Modifier.width(12.dp))
-                                Column {
-                                    Text(
-                                        text = "${expert.name} 💬",
-                                        fontWeight = FontWeight.Black,
-                                        fontSize = 18.sp,
-                                        color = Color.White
-                                    )
-                                    Text(
-                                        text = "Matched nearby: ${expert.city} • Speaks: ${expert.language}",
-                                        fontSize = 12.sp,
-                                        color = Color.White.copy(alpha = 0.6f)
-                                    )
-                                }
-                            }
-                        }
+                        Spacer(modifier = Modifier.height(4.dp))
                     } else {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
@@ -350,77 +415,147 @@ fun CallingScreen(
                             com.example.ui.components.GoogleAdSenseBanner()
                             Spacer(modifier = Modifier.height(4.dp))
                         }
-                        Card(
-                            modifier = if (mode == "chat") {
-                                Modifier
+                        
+                        if (mode == "chat") {
+                            // Direct WhatsApp-style chat canvas - scrolling natively over background, no inner card frame!
+                            Box(
+                                modifier = Modifier
                                     .fillMaxWidth()
                                     .weight(1f)
                                     .testTag("expert_chat_bubble_card")
-                            } else {
-                                Modifier
-                                    .fillMaxWidth()
-                                    .height(200.dp)
-                                    .testTag("expert_chat_bubble_card")
-                            },
-                            shape = RoundedCornerShape(24.dp),
-                            colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f))
-                        ) {
-                            androidx.compose.foundation.lazy.LazyColumn(
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .padding(12.dp),
-                                verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                items(chatMessages) { msg ->
-                                    val isUser = msg.sender == "user"
-                                    Column(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .clip(
-                                                    RoundedCornerShape(
-                                                        topStart = 16.dp,
-                                                        topEnd = 16.dp,
-                                                        bottomStart = if (isUser) 16.dp else 0.dp,
-                                                        bottomEnd = if (isUser) 0.dp else 16.dp
-                                                    )
-                                                )
-                                                .background(
-                                                    if (isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
-                                                    else Color.White.copy(alpha = 0.08f)
-                                                )
-                                                .padding(horizontal = 12.dp, vertical = 8.dp)
+                                androidx.compose.foundation.lazy.LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(vertical = 4.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(chatMessages) { msg ->
+                                        val isUser = msg.sender == "user"
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
                                         ) {
-                                            Column {
-                                                Text(
-                                                    text = if (isUser) "YOU" else expert.name.uppercase(),
-                                                    fontWeight = FontWeight.Bold,
-                                                    fontSize = 9.sp,
-                                                    color = if (isUser) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
-                                                    letterSpacing = 1.sp
-                                                )
-                                                Spacer(modifier = Modifier.height(2.dp))
-                                                if (msg.imageUri != null) {
-                                                    AsyncImage(
-                                                        model = msg.imageUri,
-                                                        contentDescription = "Sent media",
-                                                        modifier = Modifier
-                                                            .sizeIn(maxWidth = 150.dp, maxHeight = 120.dp)
-                                                            .clip(RoundedCornerShape(10.dp))
-                                                            .padding(vertical = 4.dp),
-                                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(
+                                                        RoundedCornerShape(
+                                                            topStart = 16.dp,
+                                                            topEnd = 16.dp,
+                                                            bottomStart = if (isUser) 16.dp else 0.dp,
+                                                            bottomEnd = if (isUser) 0.dp else 16.dp
+                                                        )
+                                                    )
+                                                    .background(
+                                                        if (isUser) Color(0xFF0F5E4B) // WhatsApp Green dark style
+                                                        else Color(0xFF1E293B) // Dark body background slate
+                                                    )
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Column(modifier = Modifier.widthIn(max = 240.dp)) {
+                                                    if (msg.imageUri != null) {
+                                                        AsyncImage(
+                                                            model = msg.imageUri,
+                                                            contentDescription = "Sent media",
+                                                            modifier = Modifier
+                                                                .sizeIn(maxWidth = 180.dp, maxHeight = 150.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .padding(vertical = 4.dp)
+                                                                .clickable {
+                                                                    activeZoomImageUri = msg.imageUri
+                                                                },
+                                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                        )
+                                                    }
+                                                    if (msg.text.isNotEmpty() && msg.text != "[Image Attach]") {
+                                                        Text(
+                                                            text = msg.text,
+                                                            color = Color.White,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Normal,
+                                                            lineHeight = 18.sp
+                                                        )
+                                                    }
+                                                    Spacer(modifier = Modifier.height(3.dp))
+                                                    Text(
+                                                        text = msg.time,
+                                                        color = Color.White.copy(alpha = 0.5f),
+                                                        fontSize = 9.sp,
+                                                        modifier = Modifier.align(Alignment.End)
                                                     )
                                                 }
-                                                if (msg.text.isNotEmpty() && msg.text != "[Image Attach]") {
-                                                    Text(
-                                                        text = msg.text,
-                                                        color = Color.White,
-                                                        fontSize = 14.sp,
-                                                        fontWeight = FontWeight.Normal,
-                                                        lineHeight = 18.sp
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            // Subtitles container inside call
+                            Card(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(200.dp)
+                                    .testTag("expert_chat_bubble_card"),
+                                shape = RoundedCornerShape(24.dp),
+                                colors = CardDefaults.cardColors(containerColor = Color.White.copy(alpha = 0.08f))
+                            ) {
+                                androidx.compose.foundation.lazy.LazyColumn(
+                                    modifier = Modifier
+                                        .fillMaxSize()
+                                        .padding(12.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    items(chatMessages) { msg ->
+                                        val isUser = msg.sender == "user"
+                                        Column(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalAlignment = if (isUser) Alignment.End else Alignment.Start
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .clip(
+                                                        RoundedCornerShape(
+                                                            topStart = 16.dp,
+                                                            topEnd = 16.dp,
+                                                            bottomStart = if (isUser) 16.dp else 0.dp,
+                                                            bottomEnd = if (isUser) 0.dp else 16.dp
+                                                        )
                                                     )
+                                                    .background(
+                                                        if (isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                                        else Color.White.copy(alpha = 0.08f)
+                                                    )
+                                                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                                            ) {
+                                                Column {
+                                                    Text(
+                                                        text = if (isUser) "YOU" else expert.name.uppercase(),
+                                                        fontWeight = FontWeight.Bold,
+                                                        fontSize = 9.sp,
+                                                        color = if (isUser) MaterialTheme.colorScheme.secondary else MaterialTheme.colorScheme.primary,
+                                                        letterSpacing = 1.sp
+                                                    )
+                                                    Spacer(modifier = Modifier.height(2.dp))
+                                                    if (msg.imageUri != null) {
+                                                        AsyncImage(
+                                                            model = msg.imageUri,
+                                                            contentDescription = "Sent media",
+                                                            modifier = Modifier
+                                                                .sizeIn(maxWidth = 150.dp, maxHeight = 120.dp)
+                                                                .clip(RoundedCornerShape(10.dp))
+                                                                .padding(vertical = 4.dp),
+                                                            contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                                        )
+                                                    }
+                                                    if (msg.text.isNotEmpty() && msg.text != "[Image Attach]") {
+                                                        Text(
+                                                            text = msg.text,
+                                                            color = Color.White,
+                                                            fontSize = 14.sp,
+                                                            fontWeight = FontWeight.Normal,
+                                                            lineHeight = 18.sp
+                                                        )
+                                                    }
                                                 }
                                             }
                                         }
@@ -493,7 +628,7 @@ fun CallingScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            "Attached JPEG/GIF (Compressed)",
+                                            "Photo selected",
                                             color = Color.White,
                                             fontSize = 11.sp,
                                             fontWeight = FontWeight.Bold
@@ -541,8 +676,10 @@ fun CallingScreen(
                                     colors = OutlinedTextFieldDefaults.colors(
                                         focusedTextColor = Color.White,
                                         unfocusedTextColor = Color.White,
-                                        focusedBorderColor = Color.White,
-                                        unfocusedBorderColor = Color.White.copy(alpha = 0.3f)
+                                        focusedBorderColor = Color(0xFF10B981),
+                                        unfocusedBorderColor = Color.White.copy(alpha = 0.25f),
+                                        focusedContainerColor = Color.White.copy(alpha = 0.05f),
+                                        unfocusedContainerColor = Color.White.copy(alpha = 0.05f)
                                     ),
                                     singleLine = true
                                 )
@@ -550,13 +687,21 @@ fun CallingScreen(
                                 IconButton(
                                     onClick = {
                                         if (attachedImageUri != null) {
-                                            chatMessages.add(ChatMsg("user", text = "[Image Attach]", imageUri = attachedImageUri))
+                                            if (realTimeSessionId != null) {
+                                                viewModel.sendRealTimeMessage("[Sent attachment]")
+                                            } else {
+                                                chatMessages.add(ChatMsg("user", text = "[Image Attach]", imageUri = attachedImageUri))
+                                                viewModel.sendUserMessageToExpert("I sent you a beautiful picture of myself, what do you think? Describe your reaction!")
+                                            }
                                             attachedImageUri = null
-                                            viewModel.sendUserMessageToExpert("I sent you a beautiful picture of myself, what do you think? Describe your reaction!")
                                         } else if (inputMessageText.trim().isNotEmpty() && !isGenerating) {
                                             val userText = inputMessageText
-                                            chatMessages.add(ChatMsg("user", text = userText))
-                                            viewModel.sendUserMessageToExpert(userText)
+                                            if (realTimeSessionId != null) {
+                                                viewModel.sendRealTimeMessage(userText)
+                                            } else {
+                                                chatMessages.add(ChatMsg("user", text = userText))
+                                                viewModel.sendUserMessageToExpert(userText)
+                                            }
                                             inputMessageText = ""
                                         }
                                     },
@@ -588,6 +733,11 @@ fun CallingScreen(
                         modifier = Modifier.fillMaxWidth()
                     ) {
                         if (!isConnected) {
+                            val context = LocalContext.current
+                            val sharedPrefs = remember(context) { context.getSharedPreferences("OuchPrefs", android.content.Context.MODE_PRIVATE) }
+                            val userAvatarEmoji = sharedPrefs.getString("user_avatar_emoji", "👨‍💻") ?: "👨‍💻"
+                            val userAvatarUri = sharedPrefs.getString("user_avatar_uri", null)
+
                             Box(
                                 modifier = Modifier
                                     .size(70.dp)
@@ -595,7 +745,16 @@ fun CallingScreen(
                                     .background(Color.White.copy(alpha = 0.1f)),
                                 contentAlignment = Alignment.Center
                             ) {
-                                Text("👨‍💻", fontSize = 36.sp)
+                                if (!userAvatarUri.isNullOrEmpty()) {
+                                    AsyncImage(
+                                        model = userAvatarUri,
+                                        contentDescription = "User Avatar",
+                                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                                    )
+                                } else {
+                                    Text(userAvatarEmoji, fontSize = 36.sp)
+                                }
                             }
                             Spacer(modifier = Modifier.height(4.dp))
                             Text(
@@ -609,21 +768,7 @@ fun CallingScreen(
                         Spacer(modifier = Modifier.height(24.dp))
 
                         if (mode == "chat") {
-                            // Chat specific end button styled perfectly with modern pill design and M3 standards
-                            Button(
-                                onClick = { viewModel.endCall("Chat ended by user.") },
-                                colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFFF3366)),
-                                shape = RoundedCornerShape(24.dp),
-                                modifier = Modifier
-                                    .padding(vertical = 12.dp)
-                                    .height(48.dp)
-                                    .widthIn(min = 200.dp)
-                                    .testTag("end_call_trigger_button")
-                            ) {
-                                Icon(Icons.Default.CallEnd, contentDescription = "End Chat", tint = Color.White)
-                                Spacer(modifier = Modifier.width(8.dp))
-                                Text("Disconnect Private Chat", fontWeight = FontWeight.Black, color = Color.White, fontSize = 14.sp)
-                            }
+                            // No useless buttons at the bottom in WhatsApp mode - full screen given to conversation canvas!
                         } else {
                             // Controls icons row for Voice Calls
                             Row(
@@ -878,6 +1023,62 @@ fun CallingScreen(
                 }
             }
             OuchLiveViewModel.CallState.Idle -> { /* Idle placeholder */ }
+        }
+      }
+    }
+
+    // Google AdSense Full-Screen Interstitial Video Ad Overlay
+    if (showInterstitialAd) {
+        GoogleAdSenseInterstitialAd {
+            viewModel.dismissAd()
+        }
+    }
+
+    // Full screen image zoom viewer - beautiful WhatsApp lightbox overlay
+    activeZoomImageUri?.let { imageUrl ->
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Color.Black.copy(alpha = 0.95f))
+                .clickable { activeZoomImageUri = null }, // Tap background to dismiss
+            contentAlignment = Alignment.Center
+        ) {
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.Center,
+                modifier = Modifier.fillMaxSize()
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(16.dp),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    IconButton(
+                        onClick = { activeZoomImageUri = null },
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(Color.White.copy(alpha = 0.15f))
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Close,
+                            contentDescription = "Close full image",
+                            tint = Color.White,
+                            modifier = Modifier.size(24.dp)
+                        )
+                    }
+                }
+                
+                AsyncImage(
+                    model = imageUrl,
+                    contentDescription = "Zoomed Media",
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                        .padding(horizontal = 16.dp, vertical = 24.dp),
+                    contentScale = androidx.compose.ui.layout.ContentScale.Fit
+                )
+            }
         }
     }
 }

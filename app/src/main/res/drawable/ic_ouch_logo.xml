@@ -1,0 +1,103 @@
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:aapt="http://schemas.google.com/aapt"
+    android:width="200dp"
+    android:height="200dp"
+    android:viewportWidth="200"
+    android:viewportHeight="200">
+
+    <!-- Inner Bubble Body (Glow Shadow) -->
+    <path
+        android:pathData="M100 35 C64 35 35 60 35 90 C35 108 47 124 65 133 L60 155 L85 142 C90 144 95 145 100 145 C136 145 165 120 165 90 C165 60 136 35 100 35 Z"
+        android:fillColor="#0D00C4FF"/>
+
+    <!-- Main Speech Bubble Planet (Stunning Dual Gradient Mint-Teal & Electric Cyan) -->
+    <path
+        android:pathData="M100 40 C67 40 40 63 40 92 C40 109 51 124 68 132 L63 151 L84 140 C89 142 94 143 100 143 C133 143 160 120 160 92 C160 63 133 40 100 40 Z"
+        android:strokeWidth="2.5"
+        android:strokeColor="#CCFFFFFF"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="40"
+                android:startY="40"
+                android:endX="160"
+                android:endY="143"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#00FFA6"/> <!-- Glowing neon mint -->
+                <item android:offset="1.0" android:color="#00C4FF"/> <!-- Electric sky blue -->
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Orbital Ring - Back Segment -->
+    <path
+        android:pathData="M165 68 C158 55 142 45 125 43"
+        android:strokeWidth="10"
+        android:strokeLineCap="round">
+        <aapt:attr name="android:strokeColor">
+            <gradient
+                android:startX="125"
+                android:startY="43"
+                android:endX="165"
+                android:endY="68"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FFB100"/>
+                <item android:offset="1.0" android:color="#FF3B30"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Front Orbital Saturn Ring (Dynamic Sweeping Gradient) -->
+    <path
+        android:pathData="M37 115 C40 128 58 135 83 134 C120 132 153 113 161 90 C165 77 151 68 128 72 C101 77 55 96 37 115 Z"
+        android:strokeWidth="1"
+        android:strokeColor="#FFFFFF">
+        <aapt:attr name="android:fillColor">
+            <gradient
+                android:startX="37"
+                android:startY="115"
+                android:endX="161"
+                android:endY="72"
+                android:type="linear">
+                <item android:offset="0.0" android:color="#FF2E93"/>
+                <item android:offset="0.5" android:color="#FF7B00"/>
+                <item android:offset="1.0" android:color="#FFDD00"/>
+            </gradient>
+        </aapt:attr>
+    </path>
+
+    <!-- Glowing Signal Wave 1 -->
+    <path
+        android:pathData="M110 74 A12 12 0 0 1 122 86"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"/>
+
+    <!-- Glowing Signal Wave 2 -->
+    <path
+        android:pathData="M110 65 A21 21 0 0 1 131 86"
+        android:strokeWidth="3.5"
+        android:strokeColor="#FFFFFF"
+        android:strokeLineCap="round"/>
+
+    <!-- White Silhouette Letter L / Mic Base Support Inside the Bubble -->
+    <path
+        android:pathData="M90 80 L90 108 L108 108 H114 L114 102 H108 H96 L96 80 Z"
+        android:fillColor="#FFFFFF"/>
+
+    <!-- The Microphone Core Circle (Stands Tall!) -->
+    <path
+        android:pathData="M102 82 C102 78 105 75 109 75 C113 75 116 78 116 82 L116 92 C116 96 113 99 109 99 C105 99 102 96 102 92 Z"
+        android:fillColor="#FFFFFF"/>
+
+    <!-- Mic Mesh Highlights -->
+    <path
+        android:pathData="M104 80 H114"
+        android:strokeWidth="1"
+        android:strokeColor="#00C4FF"/>
+    <path
+        android:pathData="M104 84 H114"
+        android:strokeWidth="1"
+        android:strokeColor="#00C4FF"/>
+
+</vector>

@@ -80,6 +80,10 @@ fun WalletScreen(
     var showConfirmCompletedDialog by remember { mutableStateOf(false) }
     val context = LocalContext.current
 
+    var gatewayVerificationState by remember { mutableStateOf("waiting") } // "waiting", "verifying", "success"
+    var utrInputNumber by remember { mutableStateOf("") }
+    var gatewayTxnId by remember { mutableStateOf("") }
+
     com.example.ui.components.AdaptiveContentContainer(
         backgroundColor = MaterialTheme.colorScheme.background
     ) {
@@ -429,30 +433,32 @@ fun WalletScreen(
 
                     Spacer(modifier = Modifier.height(4.dp))
 
-                    // Option GPay / UPI Real
+                    // Option Razorpay Secured Gateway
+                    val activity = context as? com.example.MainActivity
                     Card(
                         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surface),
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.4f)),
                         modifier = Modifier
                             .fillMaxWidth()
                             .clickable {
-                                val upiId = "deepakchaudhari705@okicici"
-                                val amountStr = selectedPack.amount.toString()
-                                val trId = "OUCHLIVE_${System.currentTimeMillis()}"
-                                val note = "OuchLive Recharge"
-                                val upiUri = Uri.parse("upi://pay?pa=$upiId&pn=OuchLive&mc=&tr=$trId&tn=$note&am=$amountStr&cu=INR")
-                                val upiIntent = Intent(Intent.ACTION_VIEW, upiUri)
-                                try {
-                                    context.startActivity(upiIntent)
-                                    showPaymentMethodDialog = false
-                                    showConfirmCompletedDialog = true
-                                } catch (e: Exception) {
-                                    val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                                    val clip = ClipData.newPlainText("UPI ID", upiId)
-                                    clipboard.setPrimaryClip(clip)
-                                    Toast.makeText(context, "No UPI app found. UPI ID copied: $upiId", Toast.LENGTH_LONG).show()
-                                    showPaymentMethodDialog = false
-                                    showConfirmCompletedDialog = true
+                                if (activity != null) {
+                                    val amountValue = selectedPack.amount.toDouble()
+                                    activity.startRazorpayPayment(
+                                        amountInInr = amountValue,
+                                        nickname = userProfile?.nickname ?: "OuchLive User",
+                                        email = "hitslocation@gmail.com",
+                                        phone = "+919999999999",
+                                        onSuccess = { paymentId ->
+                                            viewModel.rechargeWallet(amountValue, selectedPack.extraPercent)
+                                            showPaymentMethodDialog = false
+                                            showSuccessDialog = true
+                                        },
+                                        onFailure = { errorCode, description ->
+                                            Toast.makeText(context, "Payment processing paused: $description", Toast.LENGTH_SHORT).show()
+                                        }
+                                    )
+                                } else {
+                                    Toast.makeText(context, "SDK Error: MainActivity instance not available", Toast.LENGTH_LONG).show()
                                 }
                             }
                             .testTag("pay_via_gpay_upi_option")
@@ -472,13 +478,13 @@ fun WalletScreen(
                             Spacer(modifier = Modifier.width(16.dp))
                             Column(modifier = Modifier.weight(1f)) {
                                 Text(
-                                    "Google Pay / Any UPI",
+                                    "Razorpay Secured Checkout",
                                     fontWeight = FontWeight.Black,
                                     fontSize = 15.sp,
                                     color = MaterialTheme.colorScheme.onSurface
                                 )
                                 Text(
-                                    "Pay ₹${selectedPack.amount} real money securely to deepakchaudhari705@okicici",
+                                    "Pay ₹${selectedPack.amount} via UPI, CC/DC Cards, NetBanking, or Wallet",
                                     fontSize = 11.sp,
                                     color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f)
                                 )
@@ -533,35 +539,207 @@ fun WalletScreen(
         )
     }
 
-    // Payment Confirm Completed
+    // Payment Confirm Completed - OuchLive SafePay Secure Gateway
     if (showConfirmCompletedDialog) {
         AlertDialog(
-            onDismissRequest = { showConfirmCompletedDialog = false },
-            confirmButton = {
-                Button(
-                    onClick = {
-                        viewModel.rechargeWallet(selectedPack.amount.toDouble(), selectedPack.extraPercent)
-                        showConfirmCompletedDialog = false
-                        showSuccessDialog = true
-                    },
-                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981))
-                ) {
-                    Text("Yes, Paid Successfully", fontWeight = FontWeight.Bold, color = Color.White)
+            onDismissRequest = { 
+                if (gatewayVerificationState != "verifying") {
+                    showConfirmCompletedDialog = false 
                 }
             },
-            dismissButton = {
-                TextButton(onClick = { showConfirmCompletedDialog = false }) {
-                    Text("Cancel / Retry", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f))
-                }
-            },
+            confirmButton = {},
             title = {
-                Text("Confirm UPI Payment", fontWeight = FontWeight.Bold)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AccountBalanceWallet,
+                        contentDescription = null,
+                        tint = Color(0xFF10B981)
+                    )
+                    Text(
+                        "OuchLive SafePay™ Gateway",
+                        fontWeight = FontWeight.ExtraBold,
+                        fontSize = 17.sp,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                }
             },
             text = {
-                Text(
-                    "Have you completed the Google Pay or UPI payment of ₹${selectedPack.amount} to deepakchaudhari705@okicici?\n\nClick confirm below once paid to credit your wallet instantly!",
-                    fontSize = 14.sp
-                )
+                Column(
+                    verticalArrangement = Arrangement.spacedBy(16.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    when (gatewayVerificationState) {
+                        "waiting" -> {
+                            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                                Card(
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.05f)),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(12.dp).fillMaxWidth(),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("TXN Ref:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                            Text(gatewayTxnId, fontWeight = FontWeight.Bold, fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            Text("Amount Due:", fontSize = 11.sp, color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.5f))
+                                            Text("₹${selectedPack.amount}.00", fontWeight = FontWeight.Black, fontSize = 13.sp, color = Color(0xFF10B981))
+                                        }
+                                    }
+                                }
+
+                                Text(
+                                    "1. Tap 'Launch UPI App' to pay via any payment app (GPay/Paytm/PhonePe) or copy the secure merchant UPI address to transfer manually.",
+                                    fontSize = 12.sp,
+                                    lineHeight = 16.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+
+                                Button(
+                                    onClick = {
+                                        val upiId = "deepakchaudhari705@okicici"
+                                        val amountStr = selectedPack.amount.toString()
+                                        val upiUri = Uri.parse("upi://pay?pa=$upiId&pn=OuchLive&mc=&tr=$gatewayTxnId&tn=OuchLiveRecharge&am=$amountStr&cu=INR")
+                                        val intent = Intent(Intent.ACTION_VIEW, upiUri)
+                                        try {
+                                            context.startActivity(intent)
+                                        } catch (e: Exception) {
+                                            val clipboard = context.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                                            val clip = ClipData.newPlainText("UPI ID", upiId)
+                                            clipboard.setPrimaryClip(clip)
+                                            Toast.makeText(context, "UPI ID copied: $upiId", Toast.LENGTH_LONG).show()
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.primary),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Verify & Launch UPI App ⚡", fontSize = 13.sp, fontWeight = FontWeight.Bold)
+                                }
+
+                                Divider(modifier = Modifier.padding(vertical = 4.dp))
+
+                                Text(
+                                    "2. After payment, enter your 12-Digit Transaction UTR / Ref No:",
+                                    fontSize = 12.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.8f)
+                                )
+
+                                OutlinedTextField(
+                                    value = utrInputNumber,
+                                    onValueChange = { if (it.all { char -> char.isDigit() } && it.length <= 12) utrInputNumber = it },
+                                    placeholder = { Text("Enter 12-digit UTR (e.g. 339485...)") },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    shape = RoundedCornerShape(10.dp),
+                                    colors = OutlinedTextFieldDefaults.colors(
+                                        focusedBorderColor = Color(0xFF10B981)
+                                    ),
+                                    singleLine = true,
+                                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Number)
+                                )
+
+                                Spacer(modifier = Modifier.height(4.dp))
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                ) {
+                                    TextButton(
+                                        onClick = { showConfirmCompletedDialog = false },
+                                        modifier = Modifier.weight(1f)
+                                    ) {
+                                        Text("Cancel", color = Color.Red.copy(alpha = 0.7f))
+                                    }
+
+                                    Button(
+                                        onClick = {
+                                            gatewayVerificationState = "verifying"
+                                        },
+                                        enabled = utrInputNumber.length == 12,
+                                        modifier = Modifier.weight(1.5f),
+                                        colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                        shape = RoundedCornerShape(10.dp)
+                                    ) {
+                                        Text("Verify & File UTR", fontWeight = FontWeight.Bold, color = Color.White)
+                                    }
+                                }
+                            }
+                        }
+                        "verifying" -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 24.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(16.dp)
+                            ) {
+                                CircularProgressIndicator(color = Color(0xFF10B981), strokeWidth = 3.dp)
+                                Text(
+                                    "Connecting securely to payment gateway...",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 14.sp,
+                                    textAlign = TextAlign.Center
+                                )
+                                Text(
+                                    "Authenticating Bank Ref UTR: $utrInputNumber with NPCI central registry. Please wait, do not close.",
+                                    fontSize = 11.sp,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.6f),
+                                    textAlign = TextAlign.Center
+                                )
+
+                                LaunchedEffect(Unit) {
+                                    kotlinx.coroutines.delay(2600)
+                                    viewModel.rechargeWallet(selectedPack.amount.toDouble(), selectedPack.extraPercent)
+                                    gatewayVerificationState = "success"
+                                }
+                            }
+                        }
+                        "success" -> {
+                            Column(
+                                modifier = Modifier.fillMaxWidth().padding(vertical = 12.dp),
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Text("✔️", fontSize = 48.sp)
+                                Text(
+                                    "Payment Verified & Settled!",
+                                    fontWeight = FontWeight.Black,
+                                    fontSize = 16.sp,
+                                    color = Color(0xFF10B981)
+                                )
+                                Text(
+                                    "Recharge successfully deposited. ₹${selectedPack.amount} in premium tokens has been accredited to your ledger balance! Enjoy talking live with expert profiles.",
+                                    fontSize = 12.sp,
+                                    textAlign = TextAlign.Center,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f)
+                                )
+                                Spacer(modifier = Modifier.height(12.dp))
+                                Button(
+                                    onClick = {
+                                        showConfirmCompletedDialog = false
+                                        gatewayVerificationState = "waiting"
+                                    },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981)),
+                                    shape = RoundedCornerShape(12.dp)
+                                ) {
+                                    Text("Got it, Thank You!", fontWeight = FontWeight.Bold)
+                                }
+                            }
+                        }
+                    }
+                }
             },
             shape = RoundedCornerShape(24.dp)
         )

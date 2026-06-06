@@ -63,9 +63,32 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
     private val _isGeneratingResponse = MutableStateFlow(false)
     val isGeneratingResponse: StateFlow<Boolean> = _isGeneratingResponse.asStateFlow()
 
+    // Persistent dialogue history memory for simulated AI caller session
+    private val _activeCallHistory = MutableStateFlow<List<GeminiMessage>>(emptyList())
+    val activeCallHistory: StateFlow<List<GeminiMessage>> = _activeCallHistory.asStateFlow()
+
     // Dark Mode settings
     private val _isDarkMode = MutableStateFlow(false)
     val isDarkMode: StateFlow<Boolean> = _isDarkMode.asStateFlow()
+
+    // Real-time Peer Session States
+    private val _realTimeSessionId = MutableStateFlow<String?>(null)
+    val realTimeSessionId: StateFlow<String?> = _realTimeSessionId.asStateFlow()
+
+    private val _realTimeMessages = MutableStateFlow<List<com.example.data.repository.OuchNetworkMessage>>(emptyList())
+    val realTimeMessages: StateFlow<List<com.example.data.repository.OuchNetworkMessage>> = _realTimeMessages.asStateFlow()
+
+    private val _showInterstitialAd = MutableStateFlow(false)
+    val showInterstitialAd: StateFlow<Boolean> = _showInterstitialAd.asStateFlow()
+
+    private val _isSearchingLive = MutableStateFlow(false)
+    val isSearchingLive: StateFlow<Boolean> = _isSearchingLive.asStateFlow()
+
+    private val _incomingCallSession = MutableStateFlow<com.example.data.repository.OuchSessionInvitation?>(null)
+    val incomingCallSession: StateFlow<com.example.data.repository.OuchSessionInvitation?> = _incomingCallSession.asStateFlow()
+
+    private var realTimeMsgJob: Job? = null
+    private var invitationPollJob: Job? = null
 
     private var callTimerJob: Job? = null
     private val okHttpClient = OkHttpClient.Builder()
@@ -92,9 +115,35 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         // Read or initialize database profile and sample experts
         viewModelScope.launch(Dispatchers.IO) {
             val devId = deviceId
-            repository.getOrCreateProfile(devId)
+            val profile = repository.getOrCreateProfile(devId)
             repository.syncProfileWithCloud(devId)
             repository.populateDefaultExpertsIfNeeded()
+            
+            // Premium Real-time bidirectional Socket.IO initialization matching deviceId
+            com.example.data.repository.SocketIOCommunicationsManager.initialize(
+                deviceId = devId,
+                nickname = profile.nickname,
+                interestedIn = profile.interestedIn
+            )
+        }
+
+        // Start continuous background poll for Peer Matchmaking invitation signals
+        invitationPollJob = viewModelScope.launch(Dispatchers.IO) {
+            val devId = deviceId
+            while (true) {
+                if (_realTimeSessionId.value == null && _currentCallState.value == CallState.Idle) {
+                    try {
+                        val invite = com.example.data.repository.CloudCommunicationsManager.checkForInvitations(devId)
+                        if (invite != null) {
+                            com.example.data.repository.CloudCommunicationsManager.deleteKey("ouch_invite_$devId")
+                            launchSessionFromInvitation(invite)
+                        }
+                    } catch (e: Exception) {
+                        Log.e("OuchLiveViewModel", "Error polling match invitations: ${e.message}")
+                    }
+                }
+                delay(2500)
+            }
         }
 
         userProfile = repository.userProfile.stateIn(
@@ -201,6 +250,9 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
                 "Hey! It's so nice to connect with you. How can I help you today? ❤️"
             }
             _expertResponseText.value = greeting
+            
+            // Clear prior conversation memories and prime history with starting greeting
+            _activeCallHistory.value = listOf(GeminiMessage("model", greeting))
 
             // Wait 2.5 seconds for a realistic ring connection
             delay(2500)
@@ -317,6 +369,169 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
     fun resetCallState() {
         _currentCallState.value = CallState.Idle
         _callDurationSeconds.value = 0
+        stopRealTimePolling()
+        clearIncomingCallSignal()
+    }
+
+    fun launchSessionFromInvitation(invite: com.example.data.repository.OuchSessionInvitation) {
+        viewModelScope.launch(Dispatchers.Main) {
+            _realTimeSessionId.value = invite.sessionId
+            _currentCallMode.value = invite.mode
+            _currentCallIsRandom.value = true
+            
+            // Build dynamic custom Live Partner profile model
+            val peerPartner = Expert(
+                id = invite.senderId,
+                name = invite.senderName,
+                age = (19..28).random(),
+                city = "Online Connection",
+                state = "Matched Live",
+                isOnline = true,
+                isBusy = false,
+                category = "Relationship",
+                pricePerMin = 0.0, // Totally free matched peer discussion!
+                rating = 5.0,
+                bio = "Matched Conversation Buddy on OuchLive",
+                language = "Hindi / English",
+                avatarEmoji = "💬"
+            )
+            
+            _currentCallState.value = CallState.Active(peerPartner, System.currentTimeMillis())
+            _callDurationSeconds.value = 0
+            
+            // Start local polling update stream
+            startRealTimePolling(invite.sessionId)
+            
+            // Trigger overlay full-screen ad on session entry!
+            _showInterstitialAd.value = true
+            
+            // Setup trigger to alert host navigation
+            _incomingCallSession.value = invite
+        }
+    }
+    
+    fun clearIncomingCallSignal() {
+        _incomingCallSession.value = null
+    }
+
+    fun dismissAd() {
+        _showInterstitialAd.value = false
+    }
+
+    fun startRealTimePolling(sessionId: String) {
+        realTimeMsgJob?.cancel()
+        _realTimeSessionId.value = sessionId
+        realTimeMsgJob = viewModelScope.launch(Dispatchers.IO) {
+            while (_realTimeSessionId.value == sessionId) {
+                try {
+                    val list = com.example.data.repository.CloudCommunicationsManager.fetchChatMessages(sessionId)
+                    _realTimeMessages.value = list
+                } catch (e: Exception) {
+                    Log.e("OuchLiveViewModel", "Error fetching real-time messages: ${e.message}")
+                }
+                delay(1500)
+            }
+        }
+    }
+
+    fun stopRealTimePolling() {
+        realTimeMsgJob?.cancel()
+        _realTimeSessionId.value = null
+        _realTimeMessages.value = emptyList()
+    }
+
+    fun sendRealTimeMessage(text: String) {
+        val sessId = _realTimeSessionId.value ?: return
+        val profile = userProfile.value ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            // Stream in real-time over Socket.IO (bidirectional channel)
+            com.example.data.repository.SocketIOCommunicationsManager.sendSocketMessage(sessId, text)
+
+            com.example.data.repository.CloudCommunicationsManager.sendChatMessage(
+                sessId,
+                deviceId,
+                profile.nickname,
+                text
+            )
+            // Immediately poll to refresh list fast
+            val list = com.example.data.repository.CloudCommunicationsManager.fetchChatMessages(sessId)
+            _realTimeMessages.value = list
+            com.example.data.repository.SocketIOCommunicationsManager.updateLiveMessages(list)
+        }
+    }
+
+    fun triggerLiveMatchmaking(matchType: String = "chat") {
+        if (_isSearchingLive.value) return
+        _isSearchingLive.value = true
+        
+        // Trigger show interstitial ad right before MATCHMAKING finishes to make sure ad-monetization works!
+        _showInterstitialAd.value = true
+
+        // Register matchmaking intent on Socket.IO premium pool
+        val profileState = userProfile.value
+        val genderInterest = profileState?.interestedIn ?: "All"
+        com.example.data.repository.SocketIOCommunicationsManager.startSocketMatchmaking(matchType, genderInterest)
+        
+        viewModelScope.launch(Dispatchers.IO) {
+            val devId = deviceId
+            val profile = repository.getOrCreateProfile(devId)
+            val myName = profile.nickname
+            val gender = profile.interestedIn
+            
+            var matchedInvite: com.example.data.repository.OuchSessionInvitation? = null
+            
+            // Run matching loops
+            Log.d("OuchLiveViewModel", "Initiating live matching for $myName ($matchType)")
+            matchedInvite = com.example.data.repository.CloudCommunicationsManager.matchmakeOrEnlist(
+                myId = devId,
+                myName = myName,
+                matchType = matchType,
+                gender = gender
+            )
+            
+            if (matchedInvite != null) {
+                // Instantly paired as initiator!
+                withContext(Dispatchers.Main) {
+                    _isSearchingLive.value = false
+                    launchSessionFromInvitation(matchedInvite)
+                }
+                return@launch
+            }
+            
+            // Otherwise, we wait and poll for 15 seconds to see if anyone answers our listing
+            var secondsWaiting = 0
+            while (secondsWaiting < 15) {
+                delay(1500)
+                secondsWaiting += 1
+                
+                // Check if someone grabbed our pool listing and left an invite!
+                val incomingInvite = com.example.data.repository.CloudCommunicationsManager.checkForInvitations(devId)
+                if (incomingInvite != null) {
+                    com.example.data.repository.CloudCommunicationsManager.deleteKey("ouch_invite_$devId")
+                    withContext(Dispatchers.Main) {
+                        _isSearchingLive.value = false
+                        launchSessionFromInvitation(incomingInvite)
+                    }
+                    return@launch
+                }
+            }
+            
+            // If we timed out with no live physical user answering, clear listing and connect to AI
+            com.example.data.repository.SocketIOCommunicationsManager.cancelSocketMatchmaking()
+            com.example.data.repository.CloudCommunicationsManager.deleteKey("ouch_invite_$devId")
+            // Let's connect to simulated expert to keep the UX flawless and engaging
+            withContext(Dispatchers.Main) {
+                _isSearchingLive.value = false
+                
+                // Get a representative default expert for Category 
+                val defaultExperts = allExperts.value
+                val targetExpert = defaultExperts.firstOrNull { it.isOnline } ?: defaultExperts.randomOrNull()
+                
+                if (targetExpert != null) {
+                    initiateCall(targetExpert.id, mode = matchType, isRandom = true)
+                }
+            }
+        }
     }
 
     // Call history clear
@@ -326,7 +541,7 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         }
     }
 
-    // Gemini API call logic in character!
+    // Gemini API call logic in character with persistent bidirectional history!
     // We send a conversational turn request based on preselected triggers or text input
     fun sendUserMessageToExpert(userMessage: String) {
         val state = _currentCallState.value
@@ -335,6 +550,10 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         val expert = state.expert
         _isGeneratingResponse.value = true
         _expertResponseText.value = "Expert is typing..."
+
+        // Record user's turn in conversation thread
+        val userMsg = GeminiMessage("user", userMessage)
+        _activeCallHistory.value = _activeCallHistory.value + userMsg
 
         viewModelScope.launch(Dispatchers.IO) {
             // Build a hyper-personalized in-character prompt for Gemini using expert bio, age, category and language
@@ -349,22 +568,28 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
                 Keep it short (max 2 sentences or under 40 words) as if you are talking in a real-time voice call.
                 Never break character. Never mention you are an AI or Gemini model.
                 You are a real expert consultant.
+
+                CRITICAL DIRECTIVE FOR BIDIRECTIONAL FLOW: Always respond thoughtfully to what the user said, but you MUST end your sentence with a relevant, warm, open-ended question to keep the conversation going both ways!
             """.trimIndent()
 
             val response = try {
-                callGeminiAPI(userMessage, systemInstructions)
+                callGeminiAPI(_activeCallHistory.value, systemInstructions)
             } catch (e: Exception) {
                 Log.e("OuchLiveGemini", "Error carrying call: ${e.message}", e)
-                // Fallback cute response
+                // Fallback cute response ending with bidirectional open-ended question
                 getFallbackResponseForExpert(expert, userMessage)
             }
+
+            // Record expert's reply in conversation thread
+            val expertMsg = GeminiMessage("model", response)
+            _activeCallHistory.value = _activeCallHistory.value + expertMsg
 
             _expertResponseText.value = response
             _isGeneratingResponse.value = false
         }
     }
 
-    private suspend fun callGeminiAPI(prompt: String, systemInstruction: String): String = withContext(Dispatchers.IO) {
+    private suspend fun callGeminiAPI(history: List<GeminiMessage>, systemInstruction: String): String = withContext(Dispatchers.IO) {
         val apiKey = BuildConfig.GEMINI_API_KEY
         if (apiKey.isEmpty() || apiKey == "MY_GEMINI_API_KEY" || apiKey == "GEMINI_API_KEY") {
             Log.w("OuchLiveGemini", "Gemini API key is not configured or is key placeholder. Using locally simulated responses.")
@@ -372,12 +597,23 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         }
 
         val url = "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash:generateContent?key=$apiKey"
-        val requestJson = JSONObject().apply {
-            put("contents", JSONObject().apply {
-                put("parts", JSONObject().apply {
-                    put("text", prompt)
+        
+        // Correct standard multi-turn list representing full conversation context
+        val contentsArray = org.json.JSONArray()
+        history.forEach { msg ->
+            val turnObj = JSONObject().apply {
+                put("role", msg.role)
+                put("parts", org.json.JSONArray().apply {
+                    put(JSONObject().apply {
+                        put("text", msg.text)
+                    })
                 })
-            })
+            }
+            contentsArray.put(turnObj)
+        }
+
+        val requestJson = JSONObject().apply {
+            put("contents", contentsArray)
             put("systemInstruction", JSONObject().apply {
                 put("parts", JSONObject().apply {
                     put("text", systemInstruction)
@@ -396,21 +632,21 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
             .post(body)
             .build()
 
-            okHttpClient.newCall(request).execute().use { response ->
-                if (!response.isSuccessful) {
-                    throw Exception("Unsuccessful API call: ${response.code} ${response.message}")
-                }
-                val rawBody = response.body?.string() ?: throw Exception("Empty body")
-                val responseJson = JSONObject(rawBody)
-                val text = responseJson
-                    .getJSONArray("candidates")
-                    .getJSONObject(0)
-                    .getJSONObject("content")
-                    .getJSONArray("parts")
-                    .getJSONObject(0)
-                    .getString("text")
-                text?.trim() ?: "Aapne bilkul sahi kaha. Aur bataiye, kya chal raha hai?"
+        okHttpClient.newCall(request).execute().use { response ->
+            if (!response.isSuccessful) {
+                throw Exception("Unsuccessful API call: ${response.code} ${response.message}")
             }
+            val rawBody = response.body?.string() ?: throw Exception("Empty body")
+            val responseJson = JSONObject(rawBody)
+            val text = responseJson
+                .getJSONArray("candidates")
+                .getJSONObject(0)
+                .getJSONObject("content")
+                .getJSONArray("parts")
+                .getJSONObject(0)
+                .getString("text")
+            text?.trim() ?: "Aapne bilkul sahi kaha. Aur bataiye, kya chal raha hai?"
+        }
     }
 
     private fun getFallbackResponseForExpert(expert: Expert, msg: String): String {
@@ -418,31 +654,36 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         return when {
             lower.contains("hello") || lower.contains("hi") || lower.contains("hey") -> {
                 if (expert.language.contains("Hindi", ignoreCase = true)) {
-                    "Hello! Kaise ho aap? Boht khushi hui aapse connect hoke. Dil ki koi bhi baat share kar sakte ho!"
+                    "Hello! Kaise ho aap? Boht khushi hui aapse connect hoke. Aapki life me abhi kya naya chal raha hai?"
                 } else {
-                    "Hi there! Lovely to talk to you. What's on your mind today? I am here to listen."
+                    "Hi there! Lovely to talk to you. What's on your mind today? Tell me, how was your day?"
                 }
             }
             lower.contains("problem") || lower.contains("tension") || lower.contains("stress") || lower.contains("sad") -> {
                 if (expert.language.contains("Hindi", ignoreCase = true)) {
-                    "Oh, bilkul mat ghabrao. Har samasya ka hal hotat hai. Mujhse dil kholke baat karo, sab theek hoga!"
+                    "Oh, bilkul mat ghabrao. Har samasya ka hal hota hai. Aapko kis baat se sabse zyada tension ho rahi hai?"
                 } else {
-                    "Don't worry at all. Life has its ups and downs. Tell me all about it, we will work it out together!"
+                    "Don't worry at all. Life has its ups and downs. What is bothering you the most right now?"
                 }
             }
             lower.contains("marriage") || lower.contains("shaadi") || lower.contains("partner") -> {
-                "Shaadi aur rishte ka decision bohot khas hai. Isme patience chahiye. Aapke partner ke baare mein detail se bataiye?"
+                "Shaadi aur rishte ka decision bohot khas hai. Isme patience chahiye. Aapke partner ke baare mein detail se bataiye, unka nature kaisa hai?"
             }
             lower.contains("money") || lower.contains("earn") || lower.contains("charge") -> {
-                "Aapki success me hi meri khushi hai. Confidence rakhiye aur hard work kariye, paise aur career dono badiya chalenge."
+                "Aapki success me hi meri khushi hai. Confidence rakhiye aur hard work meri taraf se, aapka future goal kya hai?"
             }
             else -> {
                 if (expert.language.contains("Hindi", ignoreCase = true)) {
-                    "Aapki batein bohot pyaari hain. Please aur batayein, main dhyan se sun rahi hoon!"
+                    "Aapki batein bohot pyaari hain. Please aur batayein! Aapke baare me aur kya batana chahenge?"
                 } else {
-                    "That's so interesting! Please tell me more, I am listening very carefully."
+                    "That's so interesting! Please tell me more, I am listening very carefully. What else would you like to share?"
                 }
             }
         }
     }
 }
+
+data class GeminiMessage(
+    val role: String, // "user" or "model"
+    val text: String
+)

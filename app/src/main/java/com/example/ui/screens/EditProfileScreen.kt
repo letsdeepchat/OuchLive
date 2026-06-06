@@ -28,6 +28,16 @@ import androidx.compose.ui.unit.sp
 import androidx.navigation.NavController
 import com.example.ui.viewmodel.OuchLiveViewModel
 
+import android.net.Uri
+import android.content.Context
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import coil.compose.AsyncImage
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.focus.FocusDirection
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.foundation.text.KeyboardActions
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun EditProfileScreen(
@@ -36,12 +46,33 @@ fun EditProfileScreen(
 ) {
     val userProfile by viewModel.userProfile.collectAsState()
     val context = LocalContext.current
+    val focusManager = LocalFocusManager.current
 
     var nickname by remember { mutableStateOf(userProfile?.nickname ?: "Kavitsu") }
     var dd by remember { mutableStateOf("") }
     var mm by remember { mutableStateOf("") }
     var yyyy by remember { mutableStateOf("") }
     var interestedIn by remember { mutableStateOf(userProfile?.interestedIn ?: "Relationship") }
+
+    var showAvatarPicker by remember { mutableStateOf(false) }
+    val sharedPrefs = remember(context) { context.getSharedPreferences("OuchPrefs", Context.MODE_PRIVATE) }
+    var selectedAvatarEmoji by remember { mutableStateOf(sharedPrefs.getString("user_avatar_emoji", "👨‍💻") ?: "👨‍💻") }
+    var selectedAvatarUri by remember { mutableStateOf(sharedPrefs.getString("user_avatar_uri", null)) }
+
+    val imagePickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.GetContent()
+    ) { uri: Uri? ->
+        uri?.let {
+            selectedAvatarUri = it.toString()
+            selectedAvatarEmoji = ""
+            sharedPrefs.edit()
+                .putString("user_avatar_uri", it.toString())
+                .putString("user_avatar_emoji", "")
+                .apply()
+            Toast.makeText(context, "Custom profile picture saved successfully! ✔️", Toast.LENGTH_SHORT).show()
+            showAvatarPicker = false
+        }
+    }
 
     // Prepopulate birthday if it's there
     LaunchedEffect(userProfile) {
@@ -81,6 +112,12 @@ fun EditProfileScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(innerPadding)
+                .clickable(
+                    interactionSource = remember { androidx.compose.foundation.interaction.MutableInteractionSource() },
+                    indication = null
+                ) {
+                    focusManager.clearFocus()
+                }
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 24.dp),
             horizontalAlignment = Alignment.CenterHorizontally
@@ -92,10 +129,20 @@ fun EditProfileScreen(
                 modifier = Modifier
                     .size(110.dp)
                     .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f)),
+                    .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.15f))
+                    .clickable { showAvatarPicker = true },
                 contentAlignment = Alignment.Center
             ) {
-                Text("👨‍💻", fontSize = 64.sp)
+                if (!selectedAvatarUri.isNullOrEmpty()) {
+                    AsyncImage(
+                        model = selectedAvatarUri,
+                        contentDescription = "User Avatar",
+                        modifier = Modifier.fillMaxSize().clip(CircleShape),
+                        contentScale = androidx.compose.ui.layout.ContentScale.Crop
+                    )
+                } else {
+                    Text(selectedAvatarEmoji, fontSize = 64.sp)
+                }
             }
 
             Spacer(modifier = Modifier.height(8.dp))
@@ -107,7 +154,7 @@ fun EditProfileScreen(
                 fontSize = 15.sp,
                 modifier = Modifier
                     .clickable {
-                        Toast.makeText(context, "Avatar changing simulated!", Toast.LENGTH_SHORT).show()
+                        showAvatarPicker = true
                     }
                     .testTag("change_avatar_label")
                     .padding(8.dp)
@@ -129,11 +176,19 @@ fun EditProfileScreen(
 
                 OutlinedTextField(
                     value = nickname,
-                    onValueChange = { nickname = it },
+                    onValueChange = { nickname = it.replace("\n", "") },
                     modifier = Modifier
                         .fillMaxWidth()
                         .testTag("nickname_edit_input"),
                     shape = RoundedCornerShape(12.dp),
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Text,
+                        imeAction = ImeAction.Next
+                    ),
+                    keyboardActions = KeyboardActions(
+                        onNext = { focusManager.moveFocus(FocusDirection.Down) }
+                    ),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedTextColor = MaterialTheme.colorScheme.onSurface,
                         unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -174,7 +229,13 @@ fun EditProfileScreen(
                         shape = RoundedCornerShape(12.dp),
                         placeholder = { Text("DD") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Right) }
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -195,7 +256,13 @@ fun EditProfileScreen(
                         shape = RoundedCornerShape(12.dp),
                         placeholder = { Text("MM") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Next
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onNext = { focusManager.moveFocus(FocusDirection.Right) }
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -216,7 +283,13 @@ fun EditProfileScreen(
                         shape = RoundedCornerShape(12.dp),
                         placeholder = { Text("YYYY") },
                         singleLine = true,
-                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                        keyboardOptions = KeyboardOptions(
+                            keyboardType = KeyboardType.Number,
+                            imeAction = ImeAction.Done
+                        ),
+                        keyboardActions = KeyboardActions(
+                            onDone = { focusManager.clearFocus() }
+                        ),
                         colors = OutlinedTextFieldDefaults.colors(
                             focusedTextColor = MaterialTheme.colorScheme.onSurface,
                             unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
@@ -333,5 +406,78 @@ fun EditProfileScreen(
             }
         }
     }
-}
+
+    // Avatar Selection Dialog
+    if (showAvatarPicker) {
+        AlertDialog(
+            onDismissRequest = { showAvatarPicker = false },
+            title = { Text("Choose Profile Avatar", fontWeight = FontWeight.Bold, fontSize = 18.sp) },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(16.dp)) {
+                    // Predefined avatars grid
+                    Text(
+                        text = "Predefined Avatars",
+                        fontWeight = FontWeight.SemiBold,
+                        fontSize = 13.sp,
+                        color = MaterialTheme.colorScheme.primary
+                    )
+                    
+                    val emojis = listOf("👨‍💻", "😎", "🤠", "🦊", "🦁", "🐯", "🐼", "🐨", "🦄", "💖", "🔥", "🚀")
+                    
+                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        val chunked = emojis.chunked(6)
+                        chunked.forEach { rowEmojis ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceEvenly
+                            ) {
+                                rowEmojis.forEach { emoji ->
+                                    Box(
+                                        modifier = Modifier
+                                            .size(42.dp)
+                                            .clip(CircleShape)
+                                            .background(
+                                                if (selectedAvatarEmoji == emoji && selectedAvatarUri.isNullOrEmpty()) 
+                                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.3f)
+                                                else Color.LightGray.copy(alpha = 0.2f)
+                                            )
+                                            .clickable {
+                                                selectedAvatarEmoji = emoji
+                                                selectedAvatarUri = null
+                                                sharedPrefs.edit()
+                                                    .putString("user_avatar_emoji", emoji)
+                                                    .putString("user_avatar_uri", null)
+                                                    .apply()
+                                                showAvatarPicker = false
+                                                Toast.makeText(context, "Avatar updated to $emoji", Toast.LENGTH_SHORT).show()
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Text(emoji, fontSize = 24.sp)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    
+                    Divider(modifier = Modifier.padding(vertical = 4.dp))
+                    
+                    // Custom photo upload trigger
+                    Button(
+                        onClick = { imagePickerLauncher.launch("image/*") },
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp)
+                    ) {
+                        Text("Upload Custom Photo from Gallery 🖼️", fontWeight = FontWeight.SemiBold)
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAvatarPicker = false }) {
+                    Text("Close")
+                }
+            }
+        )
+    }
+    }
 }
