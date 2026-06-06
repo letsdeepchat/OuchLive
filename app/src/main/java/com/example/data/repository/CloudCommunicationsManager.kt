@@ -103,12 +103,12 @@ object CloudCommunicationsManager {
      * Fetches current pool, cleans old ones (older than 25 seconds), finds matching,
      * and either pairs them up OR registers themselves to wait for invitations.
      */
-    fun matchmakeOrEnlist(
+     fun matchmakeOrEnlist(
         myId: String,
         myName: String,
         matchType: String,
         gender: String
-    ): OuchSessionInvitation? {
+     ): OuchSessionInvitation? {
         val poolKey = "ouch_matching_pool"
         val rawPool = readValue(poolKey)
         val now = System.currentTimeMillis()
@@ -120,8 +120,8 @@ object CloudCommunicationsManager {
                 for (i in 0 until arr.length()) {
                     val obj = arr.getJSONObject(i)
                     val ageMs = now - obj.optLong("timestamp", 0)
-                    // Keep search requests within active 25 seconds window
-                    if (ageMs < 25000) {
+                    // Keep search requests within active 20 seconds window
+                    if (ageMs < 20000) {
                         activeList.add(
                             OnlineSearcher(
                                 deviceId = obj.getString("deviceId"),
@@ -138,17 +138,19 @@ object CloudCommunicationsManager {
             }
         }
 
+        // Always register/enlist myself with a fresh timestamp to keep my presence alive
+        activeList.removeAll { it.deviceId == myId }
+        activeList.add(OnlineSearcher(myId, myName, matchType, gender, now))
+
         // Try to find an overlap searching user (exclude myself)
         val match = activeList.firstOrNull { it.deviceId != myId && it.matchType == matchType }
 
         if (match != null) {
-            // MATCH FOUND! 
-            // 1. Remove both user entries from active searching list
-            activeList.removeAll { it.deviceId == myId || it.deviceId == match.deviceId }
-            writePoolBack(activeList)
+            // Set up a symmetric shared session connection key
+            val firstId = if (myId < match.deviceId) myId else match.deviceId
+            val secondId = if (myId < match.deviceId) match.deviceId else myId
+            val sessId = "session_${firstId}_${secondId}"
 
-            // 2. Set up shared session connection key
-            val sessId = "session_${match.deviceId}_${myId}"
             val invite = OuchSessionInvitation(
                 sessionId = sessId,
                 senderId = myId,
@@ -156,21 +158,32 @@ object CloudCommunicationsManager {
                 mode = matchType
             )
 
-            // 3. Write invite record to peer's private alert mailbox
-            val inviteJson = JSONObject().apply {
-                put("sessionId", sessId)
-                put("senderId", myId)
-                put("senderName", myName)
-                put("mode", matchType)
+            // DUAL-INITIATION ELECTOR (DETERMINISTIC):
+            // The user with the lexicographically smaller device ID is designated the Initiator.
+            // The Initiator clears the candidates from the pool and registers the invitation.
+            if (myId < match.deviceId) {
+                activeList.removeAll { it.deviceId == myId || it.deviceId == match.deviceId }
+                writePoolBack(activeList)
+
+                // Write invitation record to receiver's private alert mailbox
+                val inviteJson = JSONObject().apply {
+                    put("sessionId", sessId)
+                    put("senderId", myId)
+                    put("senderName", myName)
+                    put("mode", matchType)
+                }
+                writeValue("ouch_invite_${match.deviceId}", inviteJson.toString())
+                Log.d(TAG, "DETERMINISTIC PAIRING: $myId initiating stream session $sessId with receiver ${match.deviceId}")
+                return invite
+            } else {
+                // We are the designated Receiver! We write the pool back (including our registration)
+                // and wait for the designated Initiator to send the invitation.
+                writePoolBack(activeList)
+                Log.d(TAG, "DETERMINISTIC PAIRING: $myId is receiver for match ${match.deviceId}, enlisting and waiting for invite on $sessId")
+                return null
             }
-            writeValue("ouch_invite_${match.deviceId}", inviteJson.toString())
-            Log.d(TAG, "Pairing success! Invitation sent to candidate: ${match.nickname}")
-            
-            return invite
         } else {
-            // NO ACTIVE MATCH FOUND: Register/Enlist myself as searching
-            activeList.removeAll { it.deviceId == myId }
-            activeList.add(OnlineSearcher(myId, myName, matchType, gender, now))
+            // NO ACTIVE MATCH FOUND YET: register/enlist myself in the pool
             writePoolBack(activeList)
             Log.d(TAG, "No candidate match, enlisted self: $myName in matching pool.")
             return null

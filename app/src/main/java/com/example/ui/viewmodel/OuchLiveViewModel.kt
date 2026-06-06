@@ -89,6 +89,7 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
 
     private var realTimeMsgJob: Job? = null
     private var invitationPollJob: Job? = null
+    private var matchmakingJob: Job? = null
 
     private var callTimerJob: Job? = null
     private val okHttpClient = OkHttpClient.Builder()
@@ -371,6 +372,10 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         _callDurationSeconds.value = 0
         stopRealTimePolling()
         clearIncomingCallSignal()
+        matchmakingJob?.cancel()
+        matchmakingJob = null
+        _isSearchingLive.value = false
+        com.example.data.repository.SocketIOCommunicationsManager.cancelSocketMatchmaking()
     }
 
     fun launchSessionFromInvitation(invite: com.example.data.repository.OuchSessionInvitation) {
@@ -461,7 +466,8 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
     }
 
     fun triggerLiveMatchmaking(matchType: String = "chat") {
-        if (_isSearchingLive.value) return
+        matchmakingJob?.cancel()
+        _isSearchingLive.value = false
         _isSearchingLive.value = true
         
         // Trigger show interstitial ad right before MATCHMAKING finishes to make sure ad-monetization works!
@@ -472,7 +478,7 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
         val genderInterest = profileState?.interestedIn ?: "All"
         com.example.data.repository.SocketIOCommunicationsManager.startSocketMatchmaking(matchType, genderInterest)
         
-        viewModelScope.launch(Dispatchers.IO) {
+        matchmakingJob = viewModelScope.launch(Dispatchers.IO) {
             val devId = deviceId
             val profile = repository.getOrCreateProfile(devId)
             val myName = profile.nickname
@@ -482,29 +488,31 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
             
             // Run matching loops
             Log.d("OuchLiveViewModel", "Initiating live matching for $myName ($matchType)")
-            matchedInvite = com.example.data.repository.CloudCommunicationsManager.matchmakeOrEnlist(
-                myId = devId,
-                myName = myName,
-                matchType = matchType,
-                gender = gender
-            )
             
-            if (matchedInvite != null) {
-                // Instantly paired as initiator!
-                withContext(Dispatchers.Main) {
-                    _isSearchingLive.value = false
-                    launchSessionFromInvitation(matchedInvite)
-                }
-                return@launch
-            }
-            
-            // Otherwise, we wait and poll for 15 seconds to see if anyone answers our listing
             var secondsWaiting = 0
-            while (secondsWaiting < 15) {
-                delay(1500)
-                secondsWaiting += 1
+            while (secondsWaiting < 10) { // Check periodically for 15 seconds (10 iterations * 1.5s delay)
+                // Introduce staggered design jitter (100ms - 800ms) to prevent HTTP read-modify-write race conditions
+                val staggerJitter = (100..800).random().toLong()
+                delay(staggerJitter)
+
+                // Periodically enlist/refresh presence and attempt to find active matches
+                matchedInvite = com.example.data.repository.CloudCommunicationsManager.matchmakeOrEnlist(
+                    myId = devId,
+                    myName = myName,
+                    matchType = matchType,
+                    gender = gender
+                )
                 
-                // Check if someone grabbed our pool listing and left an invite!
+                if (matchedInvite != null) {
+                    // Instantly paired as initiator!
+                    withContext(Dispatchers.Main) {
+                        _isSearchingLive.value = false
+                        launchSessionFromInvitation(matchedInvite)
+                    }
+                    return@launch
+                }
+                
+                // Check if someone grabbed our pool listing and left an invite! (as receiver)
                 val incomingInvite = com.example.data.repository.CloudCommunicationsManager.checkForInvitations(devId)
                 if (incomingInvite != null) {
                     com.example.data.repository.CloudCommunicationsManager.deleteKey("ouch_invite_$devId")
@@ -514,6 +522,9 @@ class OuchLiveViewModel(application: Application) : AndroidViewModel(application
                     }
                     return@launch
                 }
+
+                delay(1500)
+                secondsWaiting += 1
             }
             
             // If we timed out with no live physical user answering, clear listing and connect to AI

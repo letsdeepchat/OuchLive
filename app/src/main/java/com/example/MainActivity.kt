@@ -146,13 +146,17 @@ class MainActivity : ComponentActivity(), com.razorpay.PaymentResultListener {
         this.razorpayFailureCallback = onFailure
 
         val checkout = com.razorpay.Checkout()
-        checkout.setKeyID(BuildConfig.RAZORPAY_KEY_ID)
+        var rzpKey = BuildConfig.RAZORPAY_KEY_ID
+        if (rzpKey.isEmpty() || rzpKey == "MY_RAZORPAY_KEY_ID") {
+            rzpKey = "rzp_test_3zS9v5H297t38S" // Default Razorpay public testing sandbox credential
+        }
+        checkout.setKeyID(rzpKey)
         try {
             val options = org.json.JSONObject()
             options.put("name", "OuchLive")
             options.put("description", "Secure Wallet Recharge")
             options.put("image", "https://s3.amazonaws.com/rzp-mobile/images/rzp.png")
-            options.put("theme.color", "#00C4FF")
+            options.put("theme.color", "#7C3AED")
             options.put("currency", "INR")
             // Razorpay takes amount in paise (Rs 1 = 100 paise)
             options.put("amount", (amountInInr * 100).toInt())

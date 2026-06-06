@@ -457,8 +457,11 @@ fun HomeScreenContent(
         // Radar Scan Overlap Matching View overlay
         if (showMatchRadar) {
             val isSearchingLive by viewModel.isSearchingLive.collectAsState()
+            var hasStartedSearching by remember { mutableStateOf(false) }
             LaunchedEffect(isSearchingLive) {
-                if (!isSearchingLive) {
+                if (isSearchingLive) {
+                    hasStartedSearching = true
+                } else if (hasStartedSearching && !isSearchingLive) {
                     showMatchRadar = false
                 }
             }
