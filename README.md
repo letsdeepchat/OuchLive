@@ -1,44 +1,46 @@
 # OuchLive
 
-Connect and make friends with expert consultants on OuchLive. Free preview limits, flat rate pricing, secure GPay/UPI payments via Razorpay, and private calls protected with screen security (`FLAG_SECURE`).
+An 18+ Android app for chatting with AI companions: friendship, relationship perspective, confidence practice and wellness. Every companion is clearly labelled as an AI. Conversations are stored only on the device and sent to Google Gemini solely to generate replies.
 
-App ID: `com.aistudio.ouchlive.gpkjqy` · minSdk 24 · targetSdk 35 · Kotlin + Jetpack Compose + Room
+Kotlin · Jetpack Compose · Room · OkHttp · minSdk 24 · targetSdk 35 · App ID `com.aistudio.ouchlive.gpkjqy`
 
-View your app in AI Studio: https://ai.studio/apps/9cddb836-995f-4476-ae78-197563e0d296
+## What the app does
 
-## Features
+- Onboarding with nickname, date-of-birth check (18+) and AI disclosure.
+- Six AI companions in four categories, each stating it is an AI.
+- Chat with local history, typing indicator, clear-conversation and delete-all-data controls.
+- Crisis phrases are answered locally with Indian helpline numbers (Tele-MANAS 14416, KIRAN 1800-599-0019, emergency 112) and never sent to the AI.
+- Settings: nickname, dark mode, screenshot blocking (`FLAG_SECURE`), privacy policy link.
+- Backups disabled; cleartext traffic disabled; release builds minified.
 
-- Free preview: first 5 sessions, random chat, and the first 5 minutes of each session are free.
-- Flat rate: 49 per started hour after the free preview, deducted from the wallet balance.
-- Wallet top-ups through Razorpay Checkout.
-- Real-time communications over Socket.IO with a cloud sync fallback.
-- Gemini-powered AI features (`gemini-3.5-flash`).
-- Google AdSense banner and interstitial ads.
+There are no payments, ads, calls or peer matching. Companions are not real people and the app makes no such claim.
 
-## Run Locally
+## Run locally
 
-**Prerequisites:** [Android Studio](https://developer.android.com/studio), JDK 11+
-
-1. Open Android Studio.
-2. Select **Open** and choose the directory containing this project.
-3. Allow Android Studio to fix any incompatibilities as it imports the project.
-4. Create a file named `.env` in the project directory (see `.env.example`) and set:
-   - `GEMINI_API_KEY`: your Gemini API key.
-   - `RAZORPAY_KEY_ID`: your Razorpay key ID.
-   - `RAZORPAY_KEY_SECRET`: your Razorpay key secret (keep it out of version control; `.env` is git-ignored).
-5. Debug builds sign with `debug.keystore` in the project root (git-ignored). Either restore it with `base64 -d debug.keystore.base64 > debug.keystore`, or remove this line from the app's `build.gradle.kts` file: `signingConfig = signingConfigs.getByName("debugConfig")`
-6. Run the app on an emulator or physical device.
-
-## Release Build
-
-Set these environment variables before building the `release` variant:
-
-- `KEYSTORE_PATH`: path to the upload keystore (default: `my-upload-key.jks` in the project root).
-- `STORE_PASSWORD`: keystore password.
-- `KEY_PASSWORD`: key password (key alias is `upload`).
+1. Install [Android Studio](https://developer.android.com/studio) and open this directory.
+2. Copy `.env.example` to `.env` and set `GEMINI_API_KEY`. Optionally set `PRIVACY_POLICY_URL`.
+3. Run on an emulator or device. Without a valid key the chat shows "The AI service is not configured."
 
 ## Tests
 
 ```
 ./gradlew testDebugUnitTest
 ```
+
+Unit tests cover the age check, crisis filter, companion catalogue and the Gemini request/response handling (including HTTP failure mapping, using a mock server).
+
+## Release build
+
+Set `KEYSTORE_PATH`, `STORE_PASSWORD`, `KEY_PASSWORD` (and optionally `KEY_ALIAS`, default `upload`), then:
+
+```
+./gradlew bundleRelease
+```
+
+## Before publishing to Google Play
+
+- Host a privacy policy and set `PRIVACY_POLICY_URL`; link it in the Play Console.
+- Do not ship a Gemini key inside the APK for a public release. Route requests through your own backend that holds the key and enforces rate limits, and point `GeminiClient` at it.
+- Complete the Data safety form (chat content is sent to Google Gemini) and the content rating questionnaire; declare the app as 18+ and AI-generated content.
+- Add the in-app report/feedback mechanism Play expects for AI-generated content, and verify the helpline numbers for each region you target.
+- Decide on the application ID; it cannot change after the first upload.
