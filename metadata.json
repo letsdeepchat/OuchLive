@@ -1,6 +1,6 @@
 {
   "name": "OuchLive",
-  "description": "Connect & make friends with expert consultants on OuchLive. Free preview limits, flat rate pricing, secure GPay integrations, and extreme private calls protected with screen security.",
+  "description": "Chat with clearly labelled AI companions for friendship, relationship perspective, confidence practice and wellness. 18+, private, on-device history.",
   "requestFramePermissions": [],
-  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+  "majorCapabilities": []
 }
