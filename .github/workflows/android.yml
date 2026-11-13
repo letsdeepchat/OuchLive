@@ -47,10 +47,12 @@ jobs:
           LIVE_SERVER_URL: ${{ vars.LIVE_SERVER_URL }}
           PRIVACY_POLICY_URL: ${{ vars.PRIVACY_POLICY_URL }}
         run: |
+          # The secrets plugin writes values into BuildConfig as-is, so an empty value must be "".
+          q() { if [ -z "$1" ]; then echo '""'; else echo "$1"; fi; }
           {
-            echo "GEMINI_API_KEY=${GEMINI_API_KEY:-MY_GEMINI_API_KEY}"
-            echo "LIVE_SERVER_URL=${LIVE_SERVER_URL}"
-            echo "PRIVACY_POLICY_URL=${PRIVACY_POLICY_URL}"
+            echo "GEMINI_API_KEY=$(q "${GEMINI_API_KEY:-MY_GEMINI_API_KEY}")"
+            echo "LIVE_SERVER_URL=$(q "$LIVE_SERVER_URL")"
+            echo "PRIVACY_POLICY_URL=$(q "$PRIVACY_POLICY_URL")"
           } > .env
       - name: Unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
