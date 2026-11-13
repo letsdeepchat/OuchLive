@@ -1,0 +1,359 @@
+package com.example.live
+
+import android.content.Context
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Build
+import android.util.Log
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import org.json.JSONObject
+import org.webrtc.AudioSource
+import org.webrtc.AudioTrack
+import org.webrtc.Camera1Enumerator
+import org.webrtc.Camera2Enumerator
+import org.webrtc.CameraEnumerator
+import org.webrtc.CameraVideoCapturer
+import org.webrtc.DataChannel
+import org.webrtc.DefaultVideoDecoderFactory
+import org.webrtc.DefaultVideoEncoderFactory
+import org.webrtc.EglBase
+import org.webrtc.IceCandidate
+import org.webrtc.MediaConstraints
+import org.webrtc.MediaStream
+import org.webrtc.PeerConnection
+import org.webrtc.PeerConnectionFactory
+import org.webrtc.RtpReceiver
+import org.webrtc.RtpTransceiver
+import org.webrtc.SdpObserver
+import org.webrtc.SessionDescription
+import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSource
+import org.webrtc.VideoTrack
+import org.webrtc.audio.JavaAudioDeviceModule
+
+/** Process-wide WebRTC objects. Creating a factory is expensive, so it is shared across sessions. */
+object RtcEngine {
+    @Volatile private var factory: PeerConnectionFactory? = null
+    val eglBase: EglBase by lazy { EglBase.create() }
+
+    fun factory(context: Context): PeerConnectionFactory = factory ?: synchronized(this) {
+        factory ?: run {
+            val app = context.applicationContext
+            PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(app).createInitializationOptions())
+            PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglBase.eglBaseContext, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglBase.eglBaseContext))
+                .setAudioDeviceModule(
+                    JavaAudioDeviceModule.builder(app)
+                        .setUseHardwareAcousticEchoCanceler(true)
+                        .setUseHardwareNoiseSuppressor(true)
+                        .createAudioDeviceModule()
+                )
+                .createPeerConnectionFactory()
+                .also { factory = it }
+        }
+    }
+}
+
+enum class MediaState { CONNECTING, CONNECTED, RECONNECTING, FAILED }
+
+/**
+ * One WebRTC call with one partner. The initiator (chosen by the server) sends the offer;
+ * the other side answers. ICE candidates that arrive before the remote description are
+ * queued. [onMediaConnected] tells the server when media is flowing, which is what starts
+ * and pauses billing.
+ */
+class RtcSession(
+    context: Context,
+    private val video: Boolean,
+    private val initiator: Boolean,
+    iceServers: List<IceServerConfig>,
+    private val sendSignal: (JSONObject) -> Unit,
+    private val onMediaConnected: (Boolean) -> Unit
+) {
+    private val appContext = context.applicationContext
+    private val factory = RtcEngine.factory(appContext)
+    private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val previousAudioMode = audioManager.mode
+
+    private val _state = MutableStateFlow(MediaState.CONNECTING)
+    val state: StateFlow<MediaState> = _state.asStateFlow()
+    private val _localVideo = MutableStateFlow<VideoTrack?>(null)
+    val localVideo: StateFlow<VideoTrack?> = _localVideo.asStateFlow()
+    private val _remoteVideo = MutableStateFlow<VideoTrack?>(null)
+    val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
+    private val _micOn = MutableStateFlow(true)
+    val micOn: StateFlow<Boolean> = _micOn.asStateFlow()
+    private val _cameraOn = MutableStateFlow(video)
+    val cameraOn: StateFlow<Boolean> = _cameraOn.asStateFlow()
+    private val _speakerOn = MutableStateFlow(video)
+    val speakerOn: StateFlow<Boolean> = _speakerOn.asStateFlow()
+
+    private val audioSource: AudioSource = factory.createAudioSource(MediaConstraints())
+    private val audioTrack: AudioTrack = factory.createAudioTrack("ouch-audio", audioSource)
+    private var videoSource: VideoSource? = null
+    private var videoTrack: VideoTrack? = null
+    private var capturer: CameraVideoCapturer? = null
+    private var textureHelper: SurfaceTextureHelper? = null
+
+    private val pendingCandidates = mutableListOf<IceCandidate>()
+    private var remoteDescriptionSet = false
+    private var reportedConnected = false
+    @Volatile private var closed = false
+
+    private val peer: PeerConnection
+
+    init {
+        val servers = iceServers.map { s ->
+            PeerConnection.IceServer.builder(s.urls).apply {
+                s.username?.let { setUsername(it) }
+                s.credential?.let { setPassword(it) }
+            }.createIceServer()
+        }
+        val config = PeerConnection.RTCConfiguration(servers).apply {
+            sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
+            continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
+            rtcpMuxPolicy = PeerConnection.RtcpMuxPolicy.REQUIRE
+        }
+        peer = factory.createPeerConnection(config, Observer())
+            ?: throw IllegalStateException("Couldn't create a WebRTC connection")
+
+        audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
+        applySpeaker(_speakerOn.value)
+        peer.addTrack(audioTrack, listOf("ouch"))
+        if (video) startCamera()
+        if (initiator) createOffer(iceRestart = false)
+    }
+
+    // ---- local media ---------------------------------------------------
+
+    private fun startCamera() {
+        val enumerator: CameraEnumerator =
+            if (Camera2Enumerator.isSupported(appContext)) Camera2Enumerator(appContext) else Camera1Enumerator(true)
+        val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) } ?: enumerator.deviceNames.firstOrNull()
+        if (name == null) {
+            _cameraOn.value = false
+            return
+        }
+        val cap = enumerator.createCapturer(name, null) ?: run {
+            _cameraOn.value = false
+            return
+        }
+        val helper = SurfaceTextureHelper.create("ouch-camera", RtcEngine.eglBase.eglBaseContext)
+        val source = factory.createVideoSource(false)
+        cap.initialize(helper, appContext, source.capturerObserver)
+        cap.startCapture(1280, 720, 30)
+        val track = factory.createVideoTrack("ouch-video", source)
+        peer.addTrack(track, listOf("ouch"))
+        capturer = cap
+        textureHelper = helper
+        videoSource = source
+        videoTrack = track
+        _localVideo.value = track
+    }
+
+    fun setMic(on: Boolean) {
+        audioTrack.setEnabled(on)
+        _micOn.value = on
+    }
+
+    fun setCamera(on: Boolean) {
+        val track = videoTrack ?: return
+        track.setEnabled(on)
+        try {
+            if (on) capturer?.startCapture(1280, 720, 30) else capturer?.stopCapture()
+        } catch (e: InterruptedException) {
+            Thread.currentThread().interrupt()
+        }
+        _cameraOn.value = on
+    }
+
+    fun switchCamera() {
+        capturer?.switchCamera(null)
+    }
+
+    fun setSpeaker(on: Boolean) {
+        applySpeaker(on)
+        _speakerOn.value = on
+    }
+
+    @Suppress("DEPRECATION")
+    private fun applySpeaker(on: Boolean) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val wanted = if (on) AudioDeviceInfo.TYPE_BUILTIN_SPEAKER else AudioDeviceInfo.TYPE_BUILTIN_EARPIECE
+            val device = audioManager.availableCommunicationDevices.firstOrNull { it.type == wanted }
+            if (device != null) audioManager.setCommunicationDevice(device) else audioManager.clearCommunicationDevice()
+        } else {
+            audioManager.isSpeakerphoneOn = on
+        }
+    }
+
+    // ---- signalling ----------------------------------------------------
+
+    /** Handles an offer, answer or ICE candidate relayed from the partner. */
+    fun onSignal(data: JSONObject) {
+        if (closed) return
+        when (data.optString("kind")) {
+            "offer" -> {
+                val sdp = SessionDescription(SessionDescription.Type.OFFER, data.optString("sdp"))
+                peer.setRemoteDescription(object : SdpAdapter("set remote offer") {
+                    override fun onSetSuccess() {
+                        onRemoteDescriptionSet()
+                        createAnswer()
+                    }
+                }, sdp)
+            }
+            "answer" -> {
+                val sdp = SessionDescription(SessionDescription.Type.ANSWER, data.optString("sdp"))
+                peer.setRemoteDescription(object : SdpAdapter("set remote answer") {
+                    override fun onSetSuccess() = onRemoteDescriptionSet()
+                }, sdp)
+            }
+            "ice" -> {
+                val c = IceCandidate(data.optString("sdpMid"), data.optInt("sdpMLineIndex"), data.optString("candidate"))
+                synchronized(pendingCandidates) {
+                    if (remoteDescriptionSet) peer.addIceCandidate(c) else pendingCandidates.add(c)
+                }
+            }
+            "restart" -> if (initiator) createOffer(iceRestart = true)
+        }
+    }
+
+    private fun onRemoteDescriptionSet() {
+        synchronized(pendingCandidates) {
+            remoteDescriptionSet = true
+            pendingCandidates.forEach { peer.addIceCandidate(it) }
+            pendingCandidates.clear()
+        }
+    }
+
+    private fun constraints(iceRestart: Boolean) = MediaConstraints().apply {
+        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
+        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", video.toString()))
+        if (iceRestart) mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
+    }
+
+    private fun createOffer(iceRestart: Boolean) {
+        peer.createOffer(object : SdpAdapter("create offer") {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peer.setLocalDescription(object : SdpAdapter("set local offer") {
+                    override fun onSetSuccess() {
+                        sendSignal(JSONObject().put("kind", "offer").put("sdp", desc.description))
+                    }
+                }, desc)
+            }
+        }, constraints(iceRestart))
+    }
+
+    private fun createAnswer() {
+        peer.createAnswer(object : SdpAdapter("create answer") {
+            override fun onCreateSuccess(desc: SessionDescription) {
+                peer.setLocalDescription(object : SdpAdapter("set local answer") {
+                    override fun onSetSuccess() {
+                        sendSignal(JSONObject().put("kind", "answer").put("sdp", desc.description))
+                    }
+                }, desc)
+            }
+        }, constraints(false))
+    }
+
+    private fun reportConnected(connected: Boolean) {
+        if (closed || reportedConnected == connected) return
+        reportedConnected = connected
+        onMediaConnected(connected)
+    }
+
+    private inner class Observer : PeerConnection.Observer {
+        override fun onIceCandidate(candidate: IceCandidate) {
+            sendSignal(
+                JSONObject()
+                    .put("kind", "ice")
+                    .put("sdpMid", candidate.sdpMid)
+                    .put("sdpMLineIndex", candidate.sdpMLineIndex)
+                    .put("candidate", candidate.sdp)
+            )
+        }
+
+        override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
+            if (closed) return
+            when (newState) {
+                PeerConnection.PeerConnectionState.CONNECTED -> {
+                    _state.value = MediaState.CONNECTED
+                    reportConnected(true)
+                }
+                PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                    _state.value = MediaState.RECONNECTING
+                    reportConnected(false)
+                }
+                PeerConnection.PeerConnectionState.FAILED -> {
+                    _state.value = MediaState.RECONNECTING
+                    reportConnected(false)
+                    // Try once more over fresh candidates (e.g. after switching Wi-Fi to mobile data).
+                    if (initiator) createOffer(iceRestart = true) else sendSignal(JSONObject().put("kind", "restart"))
+                }
+                else -> Unit
+            }
+        }
+
+        override fun onTrack(transceiver: RtpTransceiver) {
+            (transceiver.receiver.track() as? VideoTrack)?.let { _remoteVideo.value = it }
+        }
+
+        override fun onSignalingChange(state: PeerConnection.SignalingState) = Unit
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState) = Unit
+        override fun onIceConnectionReceivingChange(receiving: Boolean) = Unit
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState) = Unit
+        override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>) = Unit
+        override fun onAddStream(stream: MediaStream) = Unit
+        override fun onRemoveStream(stream: MediaStream) = Unit
+        override fun onDataChannel(channel: DataChannel) = Unit
+        override fun onRenegotiationNeeded() = Unit
+        override fun onAddTrack(receiver: RtpReceiver, streams: Array<out MediaStream>) = Unit
+    }
+
+    /** Releases the camera, microphone and connection. Safe to call more than once. */
+    fun close() {
+        if (closed) return
+        closed = true
+        _remoteVideo.value = null
+        _localVideo.value = null
+        try {
+            peer.dispose()
+            try {
+                capturer?.stopCapture()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            }
+            capturer?.dispose()
+            textureHelper?.dispose()
+            videoTrack?.dispose()
+            videoSource?.dispose()
+            audioTrack.dispose()
+            audioSource.dispose()
+        } catch (e: Exception) {
+            Log.w(TAG, "WebRTC cleanup", e)
+        }
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
+        @Suppress("DEPRECATION")
+        audioManager.isSpeakerphoneOn = false
+        audioManager.mode = previousAudioMode
+    }
+
+    private open class SdpAdapter(private val what: String) : SdpObserver {
+        override fun onCreateSuccess(desc: SessionDescription) = Unit
+        override fun onSetSuccess() = Unit
+        override fun onCreateFailure(error: String?) {
+            Log.w(TAG, "$what failed: $error")
+        }
+        override fun onSetFailure(error: String?) {
+            Log.w(TAG, "$what failed: $error")
+        }
+    }
+
+    private companion object {
+        const val TAG = "RtcSession"
+    }
+}

@@ -46,8 +46,8 @@ fun OnboardingScreen(onRegister: (nickname: String, birthDate: String) -> String
             Text("Welcome to OuchLive", style = MaterialTheme.typography.headlineMedium)
             Spacer(Modifier.height(8.dp))
             Text(
-                "Chat with AI companions for friendship, relationship perspective, confidence practice and wellness. " +
-                    "Every companion is an AI, not a real person, and cannot replace professional advice.",
+                "Meet real people aged 18+ 1-on-1 by chat, voice or video. Pick who you want to meet and " +
+                    "you only pay while you're actually connected.",
                 style = MaterialTheme.typography.bodyMedium
             )
             Spacer(Modifier.height(24.dp))
@@ -71,7 +71,7 @@ fun OnboardingScreen(onRegister: (nickname: String, birthDate: String) -> String
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Checkbox(checked = confirmed, onCheckedChange = { confirmed = it })
                 Text(
-                    "I am 18 or older and I understand the companions are AI.",
+                    "I am 18 or older.",
                     style = MaterialTheme.typography.bodyMedium
                 )
             }

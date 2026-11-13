@@ -87,9 +87,9 @@ fun SettingsScreen(
                 HorizontalDivider()
                 Text("About", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "OuchLive companions are AI characters powered by Google Gemini. They are not real people, " +
-                        "not therapists and not a substitute for professional advice. Your messages are stored on " +
-                        "this device and sent to the AI service only to generate replies.",
+                    "Live chats and calls connect you with real people through the OuchLive server, which relays " +
+                        "messages and call setup to your partner and does not record them. Your wallet and account " +
+                        "are kept on the server; Recent Calls stay on this device.",
                     style = MaterialTheme.typography.bodyMedium
                 )
                 Text("Need support?", style = MaterialTheme.typography.titleMedium)
@@ -116,7 +116,7 @@ fun SettingsScreen(
         AlertDialog(
             onDismissRequest = { confirmDelete = false },
             title = { Text("Delete all data?") },
-            text = { Text("Your profile and every conversation will be permanently erased from this device.") },
+            text = { Text("Your profile and Recent Calls will be erased from this device, and your live account and wallet balance will be deleted from the server. This can't be undone.") },
             confirmButton = {
                 TextButton(onClick = {
                     confirmDelete = false

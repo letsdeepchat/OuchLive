@@ -1,8 +1,9 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
 }
 
 android {
@@ -15,6 +16,9 @@ android {
     targetSdk = 35
     versionCode = 1
     versionName = "1.0"
+    // Read from .env (falling back to .env.example) at build time.
+    buildConfigField("String", "LIVE_SERVER_URL", javaString(envValue("LIVE_SERVER_URL")))
+    buildConfigField("String", "PRIVACY_POLICY_URL", javaString(envValue("PRIVACY_POLICY_URL")))
   }
 
   val keystorePath = System.getenv("KEYSTORE_PATH")
@@ -48,10 +52,18 @@ android {
   testOptions { unitTests { isReturnDefaultValues = true } }
 }
 
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
+/** Reads a key from .env, falling back to .env.example; quotes around the value are optional. */
+fun envValue(key: String): String {
+  for (name in listOf(".env", ".env.example")) {
+    val file = rootProject.file(name)
+    if (!file.exists()) continue
+    val props = Properties().apply { file.inputStream().use { load(it) } }
+    props.getProperty(key)?.let { return it.trim().removeSurrounding("\"") }
+  }
+  return ""
 }
+
+fun javaString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
@@ -71,9 +83,10 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.okhttp)
+  implementation(libs.stream.webrtc.android)
+  implementation(libs.razorpay.checkout)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   testImplementation(libs.junit)
-  testImplementation(libs.okhttp.mockwebserver)
   testImplementation("org.json:json:20240303")
 }
