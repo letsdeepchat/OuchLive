@@ -13,6 +13,22 @@ npm run typecheck
 
 Serve it behind HTTPS (the app only talks to `https://` / `wss://`). Set `TRUST_PROXY=1` behind a proxy that sets `X-Forwarded-For`.
 
+## Deploy on Render
+
+The Docker build context must be the `server/` folder, because that's where `package.json`, `package-lock.json` and `src/` are.
+
+- **Easiest:** in Render choose **New → Blueprint** and pick this repo. `render.yaml` at the repo root sets everything up, including a 1 GB disk at `/app/data` for the SQLite database. Render asks for the Razorpay and TURN values when it creates the service.
+- **By hand (New → Web Service, Docker):**
+  - Branch `main`
+  - Root Directory `server`
+  - Dockerfile Path `./Dockerfile`
+  - Docker Build Context Directory `.`
+  - Health Check Path `/healthz`
+  - A disk mounted at `/app/data`. Disks need a paid instance type; on the free plan, accounts and wallets are wiped on every deploy.
+  - Environment variables: `TRUST_PROXY=1` plus the Razorpay and TURN variables. Render sets `PORT` itself.
+
+The container starts as root only long enough to make the data disk writable. It then runs the server as the unprivileged `node` user.
+
 ## Rules the server enforces
 
 - **Signup credit.** Every new account gets `SIGNUP_CREDIT_PAISE` (₹10,000) exactly once, written as a ledger entry in the same transaction that creates the account. Birth date is checked for 18+ on the server.

@@ -1,0 +1,33 @@
+# Render Blueprint: in Render choose New > Blueprint and pick this repo.
+# It creates the OuchLive server as a Docker web service built from server/.
+services:
+  - type: web
+    name: ouchlive-server
+    runtime: docker
+    # A persistent disk needs a paid instance type; on the free plan the
+    # SQLite database (accounts, wallets) is wiped on every deploy or restart.
+    plan: starter
+    branch: main
+    dockerfilePath: ./server/Dockerfile
+    dockerContext: ./server
+    healthCheckPath: /healthz
+    disk:
+      name: ouchlive-data
+      mountPath: /app/data
+      sizeGB: 1
+    envVars:
+      - key: TRUST_PROXY
+        value: "1"
+      - key: DB_PATH
+        value: /app/data/ouchlive.db
+      # Entered in the Render dashboard when the Blueprint is created; never committed.
+      - key: RAZORPAY_KEY_ID
+        sync: false
+      - key: RAZORPAY_KEY_SECRET
+        sync: false
+      - key: RAZORPAY_WEBHOOK_SECRET
+        sync: false
+      - key: TURN_URLS
+        sync: false
+      - key: TURN_SECRET
+        sync: false
