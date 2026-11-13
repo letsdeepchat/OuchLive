@@ -1,3 +1,5 @@
+import java.util.Properties
+
 plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
@@ -63,7 +65,7 @@ fun envValue(key: String): String {
   for (name in listOf(".env", ".env.example")) {
     val file = rootProject.file(name)
     if (!file.exists()) continue
-    val props = java.util.Properties().apply { file.inputStream().use { load(it) } }
+    val props = Properties().apply { file.inputStream().use { load(it) } }
     props.getProperty(key)?.let { return it.trim().removeSurrounding("\"") }
   }
   return ""
