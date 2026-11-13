@@ -71,6 +71,8 @@ dependencies {
   implementation(libs.androidx.room.runtime)
   implementation(libs.kotlinx.coroutines.android)
   implementation(libs.okhttp)
+  implementation(libs.stream.webrtc.android)
+  implementation(libs.razorpay.checkout)
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   testImplementation(libs.junit)
