@@ -15,6 +15,9 @@ android {
     targetSdk = 35
     versionCode = 1
     versionName = "1.0"
+    // Set here rather than by the secrets plugin, which writes an empty value as invalid Java.
+    buildConfigField("String", "LIVE_SERVER_URL", javaString(envValue("LIVE_SERVER_URL")))
+    buildConfigField("String", "PRIVACY_POLICY_URL", javaString(envValue("PRIVACY_POLICY_URL")))
   }
 
   val keystorePath = System.getenv("KEYSTORE_PATH")
@@ -51,7 +54,22 @@ android {
 secrets {
   propertiesFileName = ".env"
   defaultPropertiesFileName = ".env.example"
+  ignoreList.add("LIVE_SERVER_URL")
+  ignoreList.add("PRIVACY_POLICY_URL")
 }
+
+/** Reads a key from .env, falling back to .env.example; quotes around the value are optional. */
+fun envValue(key: String): String {
+  for (name in listOf(".env", ".env.example")) {
+    val file = rootProject.file(name)
+    if (!file.exists()) continue
+    val props = java.util.Properties().apply { file.inputStream().use { load(it) } }
+    props.getProperty(key)?.let { return it.trim().removeSurrounding("\"") }
+  }
+  return ""
+}
+
+fun javaString(value: String): String = "\"" + value.replace("\\", "\\\\").replace("\"", "\\\"") + "\""
 
 dependencies {
   implementation(platform(libs.androidx.compose.bom))
