@@ -38,7 +38,7 @@ jobs:
           java-version: "21"
       - uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "9.1.0"
+          gradle-version: "9.3.1"
       # Optional: set these under Settings > Secrets and variables > Actions to bake them into the test APK.
       # Without them the APK still builds; the AI chat and the Live tab say they aren't configured.
       - name: Write .env
