@@ -4,7 +4,6 @@ plugins {
   alias(libs.plugins.android.application)
   alias(libs.plugins.kotlin.compose)
   alias(libs.plugins.google.devtools.ksp)
-  alias(libs.plugins.secrets)
 }
 
 android {
@@ -17,7 +16,7 @@ android {
     targetSdk = 35
     versionCode = 1
     versionName = "1.0"
-    // Set here rather than by the secrets plugin, which writes an empty value as invalid Java.
+    // Read from .env (falling back to .env.example) at build time.
     buildConfigField("String", "LIVE_SERVER_URL", javaString(envValue("LIVE_SERVER_URL")))
     buildConfigField("String", "PRIVACY_POLICY_URL", javaString(envValue("PRIVACY_POLICY_URL")))
   }
@@ -51,13 +50,6 @@ android {
     buildConfig = true
   }
   testOptions { unitTests { isReturnDefaultValues = true } }
-}
-
-secrets {
-  propertiesFileName = ".env"
-  defaultPropertiesFileName = ".env.example"
-  ignoreList.add("LIVE_SERVER_URL")
-  ignoreList.add("PRIVACY_POLICY_URL")
 }
 
 /** Reads a key from .env, falling back to .env.example; quotes around the value are optional. */
@@ -96,6 +88,5 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   testImplementation(libs.junit)
-  testImplementation(libs.okhttp.mockwebserver)
   testImplementation("org.json:json:20240303")
 }

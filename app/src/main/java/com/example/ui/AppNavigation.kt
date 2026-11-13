@@ -7,7 +7,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountBalanceWallet
-import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.Person
 import androidx.compose.material.icons.filled.Podcasts
@@ -36,16 +35,11 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.navigation.NavGraph.Companion.findStartDestination
 import androidx.navigation.NavHostController
-import androidx.navigation.NavType
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
-import androidx.navigation.navArgument
-import com.example.data.AiCompanions
 import com.example.payments.RazorpayCheckout
-import com.example.ui.screens.ChatScreen
-import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.OnboardingScreen
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RecentsScreen
@@ -75,7 +69,6 @@ fun AppNavigation(vm: MainViewModel) {
 
 private enum class Tab(val route: String, val label: String, val icon: ImageVector) {
     LIVE("live", "Live", Icons.Default.Podcasts),
-    COMPANIONS("home", "AI", Icons.Default.AutoAwesome),
     RECENTS("recents", "Recents", Icons.Default.History),
     WALLET("wallet", "Wallet", Icons.Default.AccountBalanceWallet),
     PROFILE("profile", "Profile", Icons.Default.Person)
@@ -169,7 +162,6 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
     ) { padding ->
         NavHost(navController = nav, startDestination = Tab.LIVE.route, modifier = Modifier.padding(bottom = padding.calculateBottomPadding())) {
             composable(Tab.LIVE.route) { LiveTab(live, onOpenWallet = { nav.navigateTab(Tab.WALLET) }) }
-            composable(Tab.COMPANIONS.route) { CompanionsTab(vm, session, nav) }
             composable(Tab.RECENTS.route) {
                 val calls by live.recentCalls.collectAsStateWithLifecycle()
                 RecentsScreen(calls = calls, onClear = live::clearRecents)
@@ -186,9 +178,6 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
                     onOpenWallet = { nav.navigateTab(Tab.WALLET) },
                     onOpenSettings = { nav.navigate("settings") }
                 )
-            }
-            composable("chat/{id}", arguments = listOf(navArgument("id") { type = NavType.StringType })) { entry ->
-                AiChatRoute(vm, entry.arguments?.getString("id"), onBack = { nav.popBackStack() })
             }
             composable("settings") {
                 SettingsScreen(
@@ -312,38 +301,5 @@ private fun WalletTab(live: LiveViewModel, nickname: String) {
         onRefresh = wallet::refresh,
         onPay = wallet::startTopUp,
         onDismissTopUp = wallet::dismissTopUp
-    )
-}
-
-@Composable
-private fun CompanionsTab(vm: MainViewModel, session: Session.Active, nav: NavHostController) {
-    val latest by vm.latestMessages.collectAsStateWithLifecycle()
-    HomeScreen(
-        nickname = session.profile.nickname,
-        latest = latest,
-        onOpenChat = { nav.navigate("chat/$it") },
-        onOpenSettings = { nav.navigate("settings") }
-    )
-}
-
-@Composable
-private fun AiChatRoute(vm: MainViewModel, id: String?, onBack: () -> Unit) {
-    val companion = id?.let(AiCompanions::byId)
-    if (companion == null) {
-        LaunchedEffect(Unit) { onBack() }
-        return
-    }
-    val replyingTo by vm.replyingTo.collectAsStateWithLifecycle()
-    val error by vm.error.collectAsStateWithLifecycle()
-    val messages by remember(companion.id) { vm.messages(companion.id) }.collectAsStateWithLifecycle(initialValue = emptyList())
-    ChatScreen(
-        companion = companion,
-        messages = messages,
-        replying = replyingTo == companion.id,
-        error = error,
-        onSend = { vm.send(companion.id, it) },
-        onClearConversation = { vm.clearConversation(companion.id) },
-        onErrorShown = vm::clearError,
-        onBack = onBack
     )
 }

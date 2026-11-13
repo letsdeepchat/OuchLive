@@ -22,27 +22,6 @@ interface ProfileDao {
 }
 
 @Dao
-interface MessageDao {
-    @Query("SELECT * FROM messages WHERE companionId = :companionId ORDER BY timestamp ASC, id ASC")
-    fun observe(companionId: String): Flow<List<ChatMessage>>
-
-    @Query("SELECT * FROM messages WHERE id IN (SELECT MAX(id) FROM messages GROUP BY companionId)")
-    fun observeLatest(): Flow<List<ChatMessage>>
-
-    @Query("SELECT * FROM messages WHERE companionId = :companionId ORDER BY timestamp DESC, id DESC LIMIT :limit")
-    suspend fun recent(companionId: String, limit: Int): List<ChatMessage>
-
-    @Insert
-    suspend fun insert(message: ChatMessage): Long
-
-    @Query("DELETE FROM messages WHERE companionId = :companionId")
-    suspend fun clear(companionId: String)
-
-    @Query("DELETE FROM messages")
-    suspend fun clearAll()
-}
-
-@Dao
 interface LiveAccountDao {
     @Query("SELECT * FROM live_account WHERE id = 1 LIMIT 1")
     fun observe(): Flow<LiveAccount?>

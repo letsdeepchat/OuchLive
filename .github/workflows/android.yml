@@ -39,20 +39,16 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: "9.3.1"
-      # Optional: set these under Settings > Secrets and variables > Actions to bake them into the test APK.
-      # Without them the APK still builds; the AI chat and the Live tab say they aren't configured.
+      # Optional: set these under Settings > Secrets and variables > Actions > Variables to bake them into the test APK.
+      # Without LIVE_SERVER_URL the APK still builds and the Live tab says it isn't set up.
       - name: Write .env
         env:
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           LIVE_SERVER_URL: ${{ vars.LIVE_SERVER_URL }}
           PRIVACY_POLICY_URL: ${{ vars.PRIVACY_POLICY_URL }}
         run: |
-          # The secrets plugin writes values into BuildConfig as-is, so an empty value must be "".
-          q() { if [ -z "$1" ]; then echo '""'; else echo "$1"; fi; }
           {
-            echo "GEMINI_API_KEY=$(q "${GEMINI_API_KEY:-MY_GEMINI_API_KEY}")"
-            echo "LIVE_SERVER_URL=$(q "$LIVE_SERVER_URL")"
-            echo "PRIVACY_POLICY_URL=$(q "$PRIVACY_POLICY_URL")"
+            echo "LIVE_SERVER_URL=$LIVE_SERVER_URL"
+            echo "PRIVACY_POLICY_URL=$PRIVACY_POLICY_URL"
           } > .env
       - name: Unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
