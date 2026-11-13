@@ -40,16 +40,16 @@ jobs:
         with:
           gradle-version: "9.3.1"
       # Optional: set these under Settings > Secrets and variables > Actions > Variables to bake them into the test APK.
-      # Without LIVE_SERVER_URL the APK still builds and the Live tab says it isn't set up.
+      # Without the LIVE_SERVER_URL variable the APK uses the default in .env.example.
       - name: Write .env
         env:
           LIVE_SERVER_URL: ${{ vars.LIVE_SERVER_URL }}
           PRIVACY_POLICY_URL: ${{ vars.PRIVACY_POLICY_URL }}
         run: |
-          {
-            echo "LIVE_SERVER_URL=$LIVE_SERVER_URL"
-            echo "PRIVACY_POLICY_URL=$PRIVACY_POLICY_URL"
-          } > .env
+          # Only write values that are set, so .env.example (e.g. the default LIVE_SERVER_URL) applies otherwise.
+          : > .env
+          if [ -n "$LIVE_SERVER_URL" ]; then echo "LIVE_SERVER_URL=$LIVE_SERVER_URL" >> .env; fi
+          if [ -n "$PRIVACY_POLICY_URL" ]; then echo "PRIVACY_POLICY_URL=$PRIVACY_POLICY_URL" >> .env; fi
       - name: Unit tests
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Build debug APK

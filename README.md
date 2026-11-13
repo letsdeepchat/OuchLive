@@ -24,7 +24,7 @@ Server: Node.js 22 + SQLite in [`server/`](server/README.md).
 1. Install [Android Studio](https://developer.android.com/studio) and open this directory.
 2. Copy `.env.example` to `.env`. Optionally set `PRIVACY_POLICY_URL`.
 3. For Live, run the server (`cd server && npm ci && npm start`, see [server/README.md](server/README.md)) behind HTTPS and set `LIVE_SERVER_URL=https://…` in `.env`. For local testing, a tunnel such as `cloudflared tunnel --url http://localhost:8080` gives you an HTTPS address.
-4. Run on an emulator or device. Without `LIVE_SERVER_URL` the Live tab says it isn't set up.
+4. Run on an emulator or device. By default the app talks to the hosted server at `https://ouchlive.onrender.com` (set in `.env.example`); set `LIVE_SERVER_URL` in `.env` to use your own.
 
 ## Tests
 

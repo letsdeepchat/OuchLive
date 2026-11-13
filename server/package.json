@@ -4,14 +4,16 @@
   "private": true,
   "description": "OuchLive accounts, wallet, payments, 1-on-1 matchmaking and WebRTC signalling",
   "type": "module",
-  "engines": { "node": ">=22.18" },
+  "engines": {
+    "node": ">=22.18"
+  },
   "scripts": {
     "start": "node --disable-warning=ExperimentalWarning src/index.ts",
     "typecheck": "tsc --noEmit",
     "test": "node --disable-warning=ExperimentalWarning --test test/*.test.ts"
   },
   "dependencies": {
-    "ws": "8.18.3"
+    "ws": "8.22.1"
   },
   "devDependencies": {
     "@types/node": "22.18.0",
