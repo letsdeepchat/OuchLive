@@ -35,6 +35,24 @@ export type EndReason =
   | "peer_reported"
   | "server_shutdown";
 
+export type CallMode = "audio" | "video";
+
+export function isCallMode(v: unknown): v is CallMode {
+  return v === "audio" || v === "video";
+}
+
+/** Why an in-chat call stopped while the chat itself carries on. */
+export type CallEndReason =
+  | "ended"
+  | "peer_ended"
+  | "declined"
+  | "peer_declined"
+  | "no_answer"
+  | "connect_failed"
+  | "connection_lost"
+  | "insufficient_balance"
+  | "peer_insufficient_balance";
+
 export class ApiError extends Error {
   readonly status: number;
   readonly code: string;

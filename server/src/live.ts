@@ -1,8 +1,19 @@
 import { randomInt, randomUUID } from "node:crypto";
 import type { Config } from "./config.ts";
 import { Matchmaker, type Searcher } from "./matchmaker.ts";
+import type { MediaStore } from "./media.ts";
 import type { Store } from "./store.ts";
-import { type EndReason, type Identity, type Mode, type User, isIdentity, isMode } from "./types.ts";
+import {
+  type CallEndReason,
+  type CallMode,
+  type EndReason,
+  type Identity,
+  type Mode,
+  type User,
+  isCallMode,
+  isIdentity,
+  isMode,
+} from "./types.ts";
 
 /** One connected app instance. The transport (WebSocket in production) is hidden behind this. */
 export interface Client {
@@ -15,16 +26,41 @@ const CODE_PATTERN = /^[A-Z0-9]{4,12}$/;
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const MAX_CHAT_CHARS = 1000;
 const MAX_SIGNAL_BYTES = 64 * 1024;
+const MAX_RECEIPT_IDS = 100;
 const CHAT_BURST = 8;
 const CHAT_REFILL_PER_SEC = 2;
 const MINUTE_MS = 60_000;
+/** Media of an ended session stays fetchable this long, so a download in flight can finish. */
+const MEDIA_GRACE_MS = 60_000;
 
+/**
+ * pending: matched, but not yet mutually connected (audio/video media still connecting). Not billed.
+ * live:    both people connected. Billed per minute at the current rate.
+ * paused:  an audio/video session whose media dropped. Not billed; ends if it doesn't recover.
+ */
 type RoomState = "pending" | "live" | "paused" | "ended";
+
+/**
+ * ringing:    an in-chat call offered to the partner. Billed at the chat rate only.
+ * connecting: accepted (or a random audio/video session just matched); WebRTC is connecting. Not billed at the call rate.
+ * active:     both phones report the media connection is up. Billed at the call rate.
+ */
+type CallState = "ringing" | "connecting" | "active";
+
+interface Call {
+  mode: CallMode;
+  state: CallState;
+  /** Who started the call. They create the WebRTC offer. */
+  caller: string;
+  timer: NodeJS.Timeout | null;
+}
 
 interface Period {
   seq: number;
   startedAt: number;
   ms: number;
+  ratePaise: number;
+  billedMode: Mode;
   charges: Map<string, number>;
 }
 
@@ -32,10 +68,11 @@ interface Period {
 class Room {
   readonly id = randomUUID();
   readonly members: readonly [string, string];
+  /** What the two people matched for. Chat sessions can add calls; audio/video sessions are a call from the start. */
   readonly mode: Mode;
   readonly kind: "random" | "code";
-  readonly ratePaise: number;
   state: RoomState = "pending";
+  call: Call | null = null;
   readonly mediaUp = new Set<string>();
   period: Period | null = null;
   periodTimer: NodeJS.Timeout | null = null;
@@ -44,22 +81,28 @@ class Room {
   seq = 0;
   lowBalanceWarned = new Set<string>();
 
-  constructor(a: string, b: string, mode: Mode, kind: "random" | "code", ratePaise: number) {
+  constructor(a: string, b: string, mode: Mode, kind: "random" | "code") {
     this.members = [a, b];
     this.mode = mode;
     this.kind = kind;
-    this.ratePaise = ratePaise;
   }
 
   peerOf(userId: string): string {
     return this.members[0] === userId ? this.members[1] : this.members[0];
   }
 
+  /** Audio and video sessions are one call: when it ends, the session ends. */
+  get isCallSession(): boolean {
+    return this.mode !== "chat";
+  }
+
   clearTimers(): void {
     if (this.periodTimer) clearTimeout(this.periodTimer);
     if (this.graceTimer) clearTimeout(this.graceTimer);
+    if (this.call?.timer) clearTimeout(this.call.timer);
     this.periodTimer = null;
     this.graceTimer = null;
+    if (this.call) this.call.timer = null;
   }
 }
 
@@ -80,11 +123,19 @@ export interface HubOptions {
   billingPeriodMs?: number;
   sweepIntervalMs?: number;
   iceServers?: (userId: string) => object[];
+  media?: MediaStore | null;
+}
+
+export interface SessionInfo {
+  id: string;
+  members: readonly [string, string];
+  state: RoomState;
 }
 
 /**
  * Owns every live connection, the matchmaking queue, room-code waits and rooms.
- * Everything runs on the Node event loop, so state changes never interleave.
+ * Everything runs on the Node event loop, so state changes never interleave: two people
+ * matching "at the same millisecond" are still handled one after the other.
  */
 export class Hub {
   private readonly clients = new Map<string, Client>();
@@ -93,10 +144,12 @@ export class Hub {
   private readonly codeOf = new Map<string, string>();
   private readonly lastPartner = new Map<string, string>();
   private readonly chatBuckets = new Map<string, Bucket>();
+  private readonly announced = new Map<string, "regional" | "global">();
   private readonly matchmaker: Matchmaker;
   private readonly sweeper: NodeJS.Timeout;
   private readonly billingPeriodMs: number;
   private readonly iceServers: (userId: string) => object[];
+  private readonly media: MediaStore | null;
   private readonly store: Store;
   private readonly config: Config;
 
@@ -105,7 +158,8 @@ export class Hub {
     this.config = config;
     this.billingPeriodMs = opts.billingPeriodMs ?? MINUTE_MS;
     this.iceServers = opts.iceServers ?? (() => []);
-    this.matchmaker = new Matchmaker(config.regionalTimeoutMs, (a, b) => store.isBlockedEitherWay(a, b));
+    this.media = opts.media ?? null;
+    this.matchmaker = new Matchmaker(config.regionalTimeoutMs, (a, b) => store.isBlockedEitherWay(a, b), config.rematchAfterMs);
     this.sweeper = setInterval(() => this.sweep(), opts.sweepIntervalMs ?? 1000);
     this.sweeper.unref();
   }
@@ -135,6 +189,7 @@ export class Hub {
     this.clients.delete(id);
     this.leaveQueues(id);
     this.chatBuckets.delete(id);
+    this.announced.delete(id);
     const room = this.roomOf.get(id);
     if (room) this.endRoom(room, { [id]: ownReason, [room.peerOf(id)]: "peer_disconnected" });
   }
@@ -145,6 +200,13 @@ export class Hub {
       this.endRoom(room, { [room.members[0]]: "server_shutdown", [room.members[1]]: "server_shutdown" });
     }
     for (const w of this.codeWaits.values()) clearTimeout(w.expires);
+  }
+
+  /** The session a user is in right now, if any. Used to authorise media uploads. */
+  sessionOf(userId: string): SessionInfo | null {
+    const room = this.roomOf.get(userId);
+    if (!room || room.state === "ended") return null;
+    return { id: room.id, members: room.members, state: room.state };
   }
 
   /** Entry point for every message from a client. */
@@ -164,11 +226,23 @@ export class Hub {
       case "chat":
         return this.onChat(client, m);
       case "typing":
-        return this.relay(client, { type: "typing" });
+        return this.relay(client, { type: "typing", activity: activityOf(m.activity) });
+      case "receipt":
+        return this.onReceipt(client, m);
       case "signal":
         return this.onSignal(client, m);
       case "media":
         return this.onMedia(client, m);
+      case "call_start":
+        return this.onCallStart(client, m);
+      case "call_accept":
+        return this.onCallAccept(client);
+      case "call_decline":
+        return this.onCallDecline(client);
+      case "call_end":
+        return this.onCallEnd(client);
+      case "call_switch":
+        return this.onCallSwitch(client, m);
       case "leave":
         return this.onLeave(client);
       case "report":
@@ -198,7 +272,7 @@ export class Hub {
     if (!isMode(mode)) return this.error(client, "bad_mode", "Mode must be chat, audio or video.");
     const wantsRaw = Array.isArray(m.wants) ? m.wants : [];
     const wants = new Set<Identity>(wantsRaw.filter(isIdentity));
-    if (wants.size === 0 || wants.size !== wantsRaw.length) {
+    if (wants.size === 0 || wants.size !== new Set(wantsRaw).size) {
       return this.error(client, "bad_filter", "Choose at least one of Alpha, Beta or Lambda.");
     }
     if (!this.canStart(client, mode)) return;
@@ -240,8 +314,6 @@ export class Hub {
     }
     return was;
   }
-
-  private readonly announced = new Map<string, "regional" | "global">();
 
   private sweep(): void {
     const now = Date.now();
@@ -306,18 +378,22 @@ export class Hub {
   private startRoom(a: string, b: string, mode: Mode, kind: "random" | "code"): void {
     const ca = this.clients.get(a);
     const cb = this.clients.get(b);
-    if (!ca || !cb || this.roomOf.has(a) || this.roomOf.has(b)) {
+    if (a === b || !ca || !cb || this.roomOf.has(a) || this.roomOf.has(b)) {
       // Should not happen (queues are cleared on disconnect), but never create a room with a missing member.
       return;
     }
-    const room = new Room(a, b, mode, kind, this.config.ratesPaise[mode]);
+    const room = new Room(a, b, mode, kind);
     this.roomOf.set(a, room);
     this.roomOf.set(b, room);
     this.announced.delete(a);
     this.announced.delete(b);
-    this.lastPartner.set(a, b);
-    this.lastPartner.set(b, a);
+    if (kind === "random") {
+      // Only random matches count for "don't show me the same person straight after Next".
+      this.lastPartner.set(a, b);
+      this.lastPartner.set(b, a);
+    }
     this.store.recordSessionStart({ id: room.id, mode, kind, a, b });
+    if (room.isCallSession) room.call = { mode: mode as CallMode, state: "connecting", caller: a, timer: null };
 
     for (const [self, peer, initiator] of [
       [ca, cb, true],
@@ -330,13 +406,14 @@ export class Hub {
         kind,
         // The initiator creates the WebRTC offer; the other side answers. Avoids offer glare.
         initiator,
-        ratePaisePerMinute: room.ratePaise,
+        ratePaisePerMinute: this.config.ratesPaise[mode],
+        ratesPaise: this.config.ratesPaise,
         peer: { nickname: peer.user.nickname, identity: peer.user.identity, country: peer.user.country },
-        iceServers: mode === "chat" ? [] : this.iceServers(self.user.id),
+        iceServers: room.isCallSession ? this.iceServers(self.user.id) : [],
       });
     }
 
-    if (mode === "chat") {
+    if (!room.isCallSession) {
       // Text chat is mutually connected as soon as both are in the room.
       this.goLive(room);
     } else {
@@ -349,32 +426,167 @@ export class Hub {
 
   private onMedia(client: Client, m: Record<string, unknown>): void {
     const room = this.roomOf.get(client.user.id);
-    if (!room || room.mode === "chat" || room.state === "ended") return;
-    const connected = m.connected === true;
-    if (connected) room.mediaUp.add(client.user.id);
+    const call = room?.call;
+    if (!room || !call || call.state === "ringing" || room.state === "ended") return;
+    if (m.connected === true) room.mediaUp.add(client.user.id);
     else room.mediaUp.delete(client.user.id);
-
     const bothUp = room.mediaUp.size === 2;
-    if (bothUp && (room.state === "pending" || room.state === "paused")) {
-      if (room.graceTimer) clearTimeout(room.graceTimer);
-      room.graceTimer = null;
-      this.goLive(room);
-    } else if (!bothUp && room.state === "live") {
-      // Media dropped on one side: stop billing now and give it a short time to recover.
-      this.stopBilling(room, Date.now());
-      room.state = "paused";
-      for (const id of room.members) this.clients.get(id)?.send({ type: "billing", state: "paused" });
-      room.graceTimer = setTimeout(() => {
-        if (room.state === "paused") this.endBoth(room, "connection_lost");
-      }, this.config.mediaReconnectGraceMs);
-      room.graceTimer.unref();
+
+    if (room.isCallSession) {
+      if (bothUp && (room.state === "pending" || room.state === "paused")) {
+        if (room.graceTimer) clearTimeout(room.graceTimer);
+        room.graceTimer = null;
+        call.state = "active";
+        this.goLive(room);
+        this.sendBoth(room, { type: "call_state", state: "active", callMode: call.mode });
+      } else if (!bothUp && room.state === "live") {
+        // Media dropped on one side: stop billing now and give it a short time to recover.
+        this.stopBilling(room, Date.now());
+        room.state = "paused";
+        call.state = "connecting";
+        this.sendBoth(room, { type: "billing", state: "paused" });
+        this.sendBoth(room, { type: "call_state", state: "reconnecting", callMode: call.mode });
+        room.graceTimer = setTimeout(() => {
+          if (room.state === "paused") this.endBoth(room, "connection_lost");
+        }, this.config.mediaReconnectGraceMs);
+        room.graceTimer.unref();
+      }
+      return;
     }
+
+    // A call inside a chat session: the chat keeps going (and billing at the chat rate) around it.
+    if (bothUp && call.state === "connecting") {
+      if (call.timer) clearTimeout(call.timer);
+      call.timer = null;
+      call.state = "active";
+      this.rerate(room);
+      this.sendBoth(room, { type: "call_state", state: "active", callMode: call.mode });
+    } else if (!bothUp && call.state === "active") {
+      call.state = "connecting";
+      this.rerate(room);
+      this.sendBoth(room, { type: "call_state", state: "reconnecting", callMode: call.mode });
+      call.timer = setTimeout(() => {
+        if (room.call === call && call.state !== "active") this.endCall(room, "connection_lost");
+      }, this.config.mediaReconnectGraceMs);
+      call.timer.unref();
+    }
+  }
+
+  // ---- calls inside a chat --------------------------------------------
+
+  private onCallStart(client: Client, m: Record<string, unknown>): void {
+    const me = client.user.id;
+    const room = this.roomOf.get(me);
+    if (!room || room.state === "ended") return this.error(client, "not_in_session", "You're not connected to anyone.");
+    const callMode = m.callMode;
+    if (!isCallMode(callMode)) return this.error(client, "bad_call_mode", "Calls are audio or video.");
+    if (room.call) return this.error(client, "call_in_progress", "You're already in a call.");
+    const rate = this.config.ratesPaise[callMode];
+    if (rate > 0 && this.store.balance(me) < rate) {
+      return this.error(client, "insufficient_balance", `You need at least one minute's balance (${rupees(rate)}) for a ${callMode} call.`);
+    }
+    const peer = room.peerOf(me);
+    const call: Call = { mode: callMode, state: "ringing", caller: me, timer: null };
+    room.call = call;
+    call.timer = setTimeout(() => {
+      if (room.call === call && call.state === "ringing") this.endCall(room, "no_answer");
+    }, this.config.ringTimeoutMs);
+    call.timer.unref();
+    client.send({ type: "call_ringing", callMode, ratePaisePerMinute: rate, iceServers: this.iceServers(me) });
+    this.clients.get(peer)?.send({ type: "call_incoming", callMode, ratePaisePerMinute: rate, iceServers: this.iceServers(peer) });
+  }
+
+  private onCallAccept(client: Client): void {
+    const me = client.user.id;
+    const room = this.roomOf.get(me);
+    const call = room?.call;
+    if (!room || !call || call.state !== "ringing" || call.caller === me) return;
+    const rate = this.config.ratesPaise[call.mode];
+    if (rate > 0 && this.store.balance(me) < rate) {
+      this.error(client, "insufficient_balance", `You need at least one minute's balance (${rupees(rate)}) to answer.`);
+      return this.endCall(room, { [me]: "insufficient_balance", [call.caller]: "peer_insufficient_balance" });
+    }
+    if (call.timer) clearTimeout(call.timer);
+    call.state = "connecting";
+    room.mediaUp.clear();
+    call.timer = setTimeout(() => {
+      if (room.call === call && call.state === "connecting") this.endCall(room, "connect_failed");
+    }, this.config.mediaConnectTimeoutMs);
+    call.timer.unref();
+    for (const id of room.members) {
+      this.clients.get(id)?.send({ type: "call_accepted", callMode: call.mode, initiator: id === call.caller });
+    }
+  }
+
+  private onCallDecline(client: Client): void {
+    const me = client.user.id;
+    const room = this.roomOf.get(me);
+    const call = room?.call;
+    if (!room || !call || call.state !== "ringing") return;
+    if (call.caller === me) return this.endCall(room, { [me]: "ended", [room.peerOf(me)]: "peer_ended" });
+    this.endCall(room, { [me]: "declined", [call.caller]: "peer_declined" });
+  }
+
+  private onCallEnd(client: Client): void {
+    const me = client.user.id;
+    const room = this.roomOf.get(me);
+    if (!room?.call) return;
+    if (room.isCallSession) {
+      // The whole session was the call.
+      return this.endRoom(room, { [me]: "you_left", [room.peerOf(me)]: "peer_left" });
+    }
+    this.endCall(room, { [me]: "ended", [room.peerOf(me)]: "peer_ended" });
+  }
+
+  /** Turns the camera on or off for both: an audio call becomes a video call and the rate follows. */
+  private onCallSwitch(client: Client, m: Record<string, unknown>): void {
+    const room = this.roomOf.get(client.user.id);
+    const call = room?.call;
+    const callMode = m.callMode;
+    if (!room || !call || call.state === "ringing" || !isCallMode(callMode) || callMode === call.mode) return;
+    const rate = this.config.ratesPaise[callMode];
+    if (rate > 0 && this.store.balance(client.user.id) < rate) {
+      return this.error(client, "insufficient_balance", `You need at least one minute's balance (${rupees(rate)}) for video.`);
+    }
+    call.mode = callMode;
+    if (call.state === "active") this.rerate(room);
+    this.sendBoth(room, { type: "call_mode", callMode, ratePaisePerMinute: rate }, (id) => ({
+      by: id === client.user.id ? "me" : "peer",
+    }));
+  }
+
+  private endCall(room: Room, reason: CallEndReason | Record<string, CallEndReason>): void {
+    const call = room.call;
+    if (!call) return;
+    if (call.timer) clearTimeout(call.timer);
+    room.call = null;
+    room.mediaUp.clear();
+    if (room.state === "live") this.rerate(room);
+    for (const id of room.members) {
+      const r = typeof reason === "string" ? reason : (reason[id] ?? "ended");
+      this.clients.get(id)?.send({ type: "call_ended", reason: r, callMode: call.mode });
+    }
+  }
+
+  // ---- billing ---------------------------------------------------------
+
+  /** What a minute costs right now: the call rate while a call is connected, else the session's own rate. */
+  private billedMode(room: Room): Mode {
+    if (room.call?.state === "active") return room.call.mode;
+    return room.isCallSession ? room.mode : "chat";
   }
 
   private goLive(room: Room): void {
     if (room.state === "ended") return;
     room.state = "live";
     this.store.recordSessionLive(room.id);
+    this.startPeriod(room);
+  }
+
+  /** The rate changed (a call connected, dropped or switched to video): settle the current period and start a new one. */
+  private rerate(room: Room): void {
+    if (room.state !== "live") return;
+    this.stopBilling(room, Date.now());
     this.startPeriod(room);
   }
 
@@ -386,7 +598,8 @@ export class Hub {
   private startPeriod(room: Room): void {
     if (room.state !== "live") return;
     const now = Date.now();
-    const rate = room.ratePaise;
+    const billedMode = this.billedMode(room);
+    const rate = this.config.ratesPaise[billedMode];
     let ms = this.billingPeriodMs;
     const short: string[] = [];
     if (rate > 0) {
@@ -396,7 +609,19 @@ export class Hub {
         ms = Math.min(ms, affordable);
       }
     }
-    if (short.length > 0) return this.endForBalance(room, short);
+    if (short.length > 0) {
+      // In a chat, running out during a call only ends the call if the chat itself is still affordable.
+      if (!room.isCallSession && room.call?.state === "active") {
+        const chatRate = this.config.ratesPaise.chat;
+        const canChat = room.members.every((id) => chatRate === 0 || this.store.balance(id) >= Math.ceil(chatRate / 60));
+        if (canChat) {
+          const reasons: Record<string, CallEndReason> = {};
+          for (const id of room.members) reasons[id] = short.includes(id) ? "insufficient_balance" : "peer_insufficient_balance";
+          return this.endCall(room, reasons);
+        }
+      }
+      return this.endForBalance(room, short);
+    }
 
     const seq = ++room.seq;
     const charges = new Map<string, number>();
@@ -406,7 +631,7 @@ export class Hub {
         userId: id,
         amountPaise: charges.get(id)!,
         ref: `${room.id}:${id}:${seq}`,
-        note: `${label(room.mode)} with ${this.clients.get(room.peerOf(id))?.user.nickname ?? "partner"}`,
+        note: `${label(billedMode)} with ${this.clients.get(room.peerOf(id))?.user.nickname ?? "partner"}`,
       })),
       now,
     );
@@ -415,11 +640,19 @@ export class Hub {
       const nowShort = room.members.filter((id) => this.store.balance(id) < charges.get(id)!);
       return this.endForBalance(room, nowShort.length ? nowShort : [...room.members]);
     }
-    room.period = { seq, startedAt: now, ms, charges };
+    room.period = { seq, startedAt: now, ms, ratePaise: rate, billedMode, charges };
     for (const id of room.members) {
       const balance = this.store.balance(id);
       const secondsLeft = rate > 0 ? Math.floor((ms + Math.floor((balance * MINUTE_MS) / rate)) / 1000) : null;
-      this.clients.get(id)?.send({ type: "billing", state: "live", balancePaise: balance, chargedPaise: charges.get(id), secondsLeft });
+      this.clients.get(id)?.send({
+        type: "billing",
+        state: "live",
+        balancePaise: balance,
+        chargedPaise: charges.get(id),
+        ratePaisePerMinute: rate,
+        billedMode,
+        secondsLeft,
+      });
       if (secondsLeft !== null && secondsLeft <= 60 && !room.lowBalanceWarned.has(id)) {
         room.lowBalanceWarned.add(id);
         this.clients.get(id)?.send({ type: "low_balance", secondsLeft });
@@ -448,7 +681,7 @@ export class Hub {
     if (unused <= 0) return;
     for (const id of room.members) {
       const charged = p.charges.get(id) ?? 0;
-      const refund = Math.min(charged, Math.floor((room.ratePaise * unused) / MINUTE_MS));
+      const refund = Math.min(charged, Math.floor((p.ratePaise * unused) / MINUTE_MS));
       this.store.refund(id, refund, `${room.id}:${id}:${p.seq}`, `Unused time refunded`, now);
     }
   }
@@ -468,6 +701,7 @@ export class Hub {
     const now = Date.now();
     this.stopBilling(room, now);
     room.clearTimers();
+    room.call = null;
     room.state = "ended";
     for (const id of room.members) {
       if (this.roomOf.get(id) === room) this.roomOf.delete(id);
@@ -482,6 +716,11 @@ export class Hub {
         durationMs: room.billedMs,
         balancePaise: this.store.balance(id),
       });
+    }
+    if (this.media) {
+      const media = this.media;
+      const t = setTimeout(() => media.deleteRoom(room.id), MEDIA_GRACE_MS);
+      t.unref();
     }
   }
 
@@ -508,21 +747,52 @@ export class Hub {
   // ---- relaying --------------------------------------------------------
 
   private onChat(client: Client, m: Record<string, unknown>): void {
-    const room = this.roomOf.get(client.user.id);
+    const me = client.user.id;
+    const room = this.roomOf.get(me);
     if (!room || room.state === "ended") return this.error(client, "not_in_session", "You're not connected to anyone.");
-    const text = typeof m.text === "string" ? m.text.trim() : "";
-    if (!text) return;
-    if (text.length > MAX_CHAT_CHARS) return this.error(client, "too_long", `Messages can be up to ${MAX_CHAT_CHARS} characters.`);
-    if (!this.takeChatToken(client.user.id)) return this.error(client, "rate_limited", "You're sending messages too fast.");
-    const out = { id: randomUUID(), text, sentAt: Date.now() };
+    const kind = m.kind === undefined ? "text" : m.kind;
     const clientId = typeof m.clientId === "string" ? m.clientId.slice(0, 64) : null;
+    let body: Record<string, unknown>;
+    if (kind === "text") {
+      const text = typeof m.text === "string" ? m.text.trim() : "";
+      if (!text) return;
+      if (text.length > MAX_CHAT_CHARS) return this.error(client, "too_long", `Messages can be up to ${MAX_CHAT_CHARS} characters.`);
+      body = { kind, text };
+    } else if (kind === "image" || kind === "voice") {
+      const mediaId = typeof m.mediaId === "string" ? m.mediaId : "";
+      const rec = this.media?.get(mediaId);
+      // Only media this person uploaded in this very session can be shared here.
+      if (!rec || rec.roomId !== room.id || rec.owner !== me || rec.kind !== kind) {
+        return this.error(client, "bad_media", "That photo or voice note isn't available. Try sending it again.");
+      }
+      body = { kind, mediaId, contentType: rec.contentType, sizeBytes: rec.sizeBytes };
+      if (kind === "voice") body.durationMs = clampInt(m.durationMs, 0, 10 * MINUTE_MS);
+      if (kind === "image") {
+        body.width = clampInt(m.width, 0, 10_000);
+        body.height = clampInt(m.height, 0, 10_000);
+      }
+    } else {
+      return this.error(client, "bad_message", "Messages are text, image or voice.");
+    }
+    if (!this.takeChatToken(me)) return this.error(client, "rate_limited", "You're sending messages too fast.");
+    const out = { id: randomUUID(), sentAt: Date.now(), ...body };
     client.send({ type: "chat", from: "me", clientId, ...out });
-    this.clients.get(room.peerOf(client.user.id))?.send({ type: "chat", from: "peer", ...out });
+    this.clients.get(room.peerOf(me))?.send({ type: "chat", from: "peer", ...out });
+  }
+
+  /** Delivery and read ticks: the partner's app says it received or showed these messages. */
+  private onReceipt(client: Client, m: Record<string, unknown>): void {
+    const status = m.status;
+    if (status !== "delivered" && status !== "read") return;
+    const ids = (Array.isArray(m.ids) ? m.ids : []).filter((x): x is string => typeof x === "string" && x.length <= 64).slice(0, MAX_RECEIPT_IDS);
+    if (ids.length === 0) return;
+    this.relay(client, { type: "receipt", status, ids });
   }
 
   private onSignal(client: Client, m: Record<string, unknown>): void {
     const room = this.roomOf.get(client.user.id);
-    if (!room || room.mode === "chat" || room.state === "ended") return;
+    // Signalling only flows while a call is accepted (or the audio/video session is connecting).
+    if (!room || !room.call || room.call.state === "ringing" || room.state === "ended") return;
     const data = m.data;
     if (typeof data !== "object" || data === null) return;
     const kind = (data as Record<string, unknown>).kind;
@@ -535,6 +805,10 @@ export class Hub {
     const room = this.roomOf.get(client.user.id);
     if (!room || room.state === "ended") return;
     this.clients.get(room.peerOf(client.user.id))?.send(message);
+  }
+
+  private sendBoth(room: Room, message: object, per?: (id: string) => object): void {
+    for (const id of room.members) this.clients.get(id)?.send(per ? { ...message, ...per(id) } : message);
   }
 
   private takeChatToken(userId: string): boolean {
@@ -561,4 +835,17 @@ export class Hub {
 
 function label(mode: Mode): string {
   return mode === "chat" ? "Chat" : mode === "audio" ? "Audio call" : "Video call";
+}
+
+function rupees(paise: number): string {
+  return paise % 100 === 0 ? `₹${paise / 100}` : `₹${(paise / 100).toFixed(2)}`;
+}
+
+function activityOf(v: unknown): "typing" | "recording" | "idle" {
+  return v === "recording" || v === "idle" ? v : "typing";
+}
+
+function clampInt(v: unknown, min: number, max: number): number {
+  const n = typeof v === "number" && Number.isFinite(v) ? Math.round(v) : 0;
+  return Math.min(max, Math.max(min, n));
 }

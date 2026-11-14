@@ -3,6 +3,10 @@ import type { AddressInfo } from "node:net";
 import { after, before, test } from "node:test";
 import WebSocket from "ws";
 import { type Config, loadConfig } from "../src/config.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { MediaStore } from "../src/media.ts";
 import { createApp, type App } from "../src/server.ts";
 import { Store } from "../src/store.ts";
 
@@ -12,20 +16,26 @@ let app: App;
 let store: Store;
 let base: string;
 let config: Config;
+let media: MediaStore;
 
 before(async () => {
   config = {
     ...loadConfig(),
     dbPath: ":memory:",
     signupCreditPaise: 1_000_000,
-    ratesPaise: { chat: 600, audio: 600, video: 600 },
+    ratesPaise: { chat: 600, audio: 1200, video: 2400 },
     regionalTimeoutMs: 300,
     mediaConnectTimeoutMs: 400,
     mediaReconnectGraceMs: 300,
     registerPerIpPerHour: 1000,
+    rematchAfterMs: 300,
+    ringTimeoutMs: 400,
+    maxImageBytes: 64 * 1024,
+    maxVoiceBytes: 64 * 1024,
   };
   store = new Store(":memory:");
-  app = createApp(store, config, null, { billingPeriodMs: 200, sweepIntervalMs: 50 });
+  media = new MediaStore(join(mkdtempSync(join(tmpdir(), "ouchlive-media-")), "m"));
+  app = createApp(store, config, null, { billingPeriodMs: 200, sweepIntervalMs: 50 }, media);
   await new Promise<void>((r) => app.server.listen(0, "127.0.0.1", r));
   base = `127.0.0.1:${(app.server.address() as AddressInfo).port}`;
 });
@@ -311,6 +321,298 @@ test("reporting ends the session and blocks the pair from rematching", async () 
   assert.equal((await a.next("session_ended")).reason, "reported");
   await b.next("session_ended");
   assert.equal(store.isBlockedEitherWay(ua.id, ub.id), true);
+  a.close();
+  b.close();
+});
+
+test("two people who just used a room code can still find each other in random search", async () => {
+  // Regression: the last-partner rule made two testers (or the only two people online) unmatchable forever.
+  const a = await Peer.open((await user({ country: "ZZ" })).token);
+  const b = await Peer.open((await user({ country: "ZZ" })).token);
+  a.send({ type: "join_code", code: "PAIR77", mode: "chat" });
+  await a.next("code_waiting");
+  b.send({ type: "join_code", code: "PAIR77", mode: "chat" });
+  await a.next("matched");
+  await b.next("matched");
+  a.send({ type: "leave" });
+  await a.next("session_ended");
+  await b.next("session_ended");
+
+  a.send({ type: "search", mode: "chat", wants: ["alpha", "beta", "lambda"] });
+  b.send({ type: "search", mode: "chat", wants: ["alpha", "beta", "lambda"] });
+  const ma = await a.next("matched", () => true, 3000);
+  const mb = await b.next("matched", () => true, 3000);
+  assert.equal(ma.sessionId, mb.sessionId);
+  assert.equal(ma.kind, "random");
+  a.close();
+  b.close();
+});
+
+test("after Next, two people alone online are paired again once both have waited a moment", async () => {
+  const a = await Peer.open((await user({ country: "QA" })).token);
+  const b = await Peer.open((await user({ country: "QA" })).token);
+  const all = ["alpha", "beta", "lambda"];
+  a.send({ type: "search", mode: "chat", wants: all });
+  b.send({ type: "search", mode: "chat", wants: all });
+  const first = await a.next("matched");
+  await b.next("matched");
+  a.send({ type: "leave" });
+  await a.next("session_ended");
+  await b.next("session_ended");
+  // Both press Next straight away. Not re-paired instantly, but within the rematch window.
+  a.send({ type: "search", mode: "chat", wants: all });
+  b.send({ type: "search", mode: "chat", wants: all });
+  await a.next("searching");
+  const started = Date.now();
+  const again = await a.next("matched", () => true, 3000);
+  await b.next("matched");
+  assert.notEqual(again.sessionId, first.sessionId);
+  assert.ok(Date.now() - started >= 200, "not an instant rematch");
+  a.close();
+  b.close();
+});
+
+for (const mode of ["audio", "video"] as const) {
+  test(`random ${mode}: two people are matched automatically and signalling flows both ways`, async () => {
+    const country = mode === "audio" ? "QB" : "QC";
+    const a = await Peer.open((await user({ identity: "alpha", country })).token);
+    const b = await Peer.open((await user({ identity: "beta", country })).token);
+    a.send({ type: "search", mode, wants: ["beta"] });
+    b.send({ type: "search", mode, wants: ["alpha", "lambda"] });
+    const ma = await a.next("matched");
+    const mb = await b.next("matched");
+    assert.equal(ma.kind, "random");
+    assert.equal(ma.mode, mode);
+    assert.notEqual(ma.initiator, mb.initiator, "exactly one side makes the offer");
+    const [offerer, answerer] = ma.initiator ? [a, b] : [b, a];
+    offerer.send({ type: "signal", data: { kind: "offer", sdp: "o" } });
+    assert.equal((await answerer.next("signal")).data.kind, "offer");
+    answerer.send({ type: "signal", data: { kind: "answer", sdp: "a" } });
+    assert.equal((await offerer.next("signal")).data.kind, "answer");
+    answerer.send({ type: "signal", data: { kind: "ice", candidate: "c1" } });
+    offerer.send({ type: "signal", data: { kind: "ice", candidate: "c2" } });
+    assert.equal((await offerer.next("signal")).data.candidate, "c1");
+    assert.equal((await answerer.next("signal")).data.candidate, "c2");
+    a.send({ type: "media", connected: true });
+    b.send({ type: "media", connected: true });
+    const live = await a.next("billing", (m) => m.state === "live");
+    assert.equal(live.billedMode, mode);
+    assert.equal(live.ratePaisePerMinute, config.ratesPaise[mode]);
+    await a.next("call_state", (m) => m.state === "active");
+    // Hanging up a random call ends the session for both.
+    a.send({ type: "call_end" });
+    assert.equal((await a.next("session_ended")).reason, "you_left");
+    assert.equal((await b.next("session_ended")).reason, "peer_left");
+    a.close();
+    b.close();
+  });
+}
+
+async function chatPair(code: string) {
+  const ua = await user();
+  const ub = await user();
+  const a = await Peer.open(ua.token);
+  const b = await Peer.open(ub.token);
+  a.send({ type: "join_code", code, mode: "chat" });
+  await a.next("code_waiting");
+  b.send({ type: "join_code", code, mode: "chat" });
+  const ma = await a.next("matched");
+  await b.next("matched");
+  await a.next("billing", (m) => m.state === "live" && m.billedMode === "chat");
+  return { a, b, ua, ub, sessionId: ma.sessionId as string };
+}
+
+test("in a chat, a video call rings, is accepted, bills at the video rate only once connected, then goes back to chat", async () => {
+  const { a, b, ua } = await chatPair("CALLV1");
+  a.send({ type: "call_start", callMode: "video" });
+  const ringing = await a.next("call_ringing");
+  assert.ok(ringing.iceServers.length > 0);
+  const incoming = await b.next("call_incoming");
+  assert.equal(incoming.callMode, "video");
+  // Signalling is not relayed while ringing.
+  a.send({ type: "signal", data: { kind: "offer", sdp: "early" } });
+  await sleep(80);
+  assert.equal(b.inbox.find((m) => m.type === "signal"), undefined);
+
+  b.send({ type: "call_accept" });
+  const accA = await a.next("call_accepted");
+  const accB = await b.next("call_accepted");
+  assert.equal(accA.initiator, true, "the caller makes the offer");
+  assert.equal(accB.initiator, false);
+  a.send({ type: "signal", data: { kind: "offer", sdp: "o" } });
+  assert.equal((await b.next("signal")).data.sdp, "o");
+
+  // Still billed at the chat rate while connecting.
+  a.send({ type: "media", connected: true });
+  await sleep(80);
+  assert.equal(a.inbox.find((m) => m.type === "billing" && m.billedMode === "video"), undefined);
+  b.send({ type: "media", connected: true });
+  const vbill = await a.next("billing", (m) => m.billedMode === "video");
+  assert.equal(vbill.ratePaisePerMinute, 2400);
+  await a.next("call_state", (m) => m.state === "active");
+
+  // The chat keeps working during the call.
+  b.send({ type: "chat", text: "can you see me?" });
+  assert.equal((await a.next("chat", (m) => m.from === "peer")).text, "can you see me?");
+
+  b.send({ type: "call_end" });
+  assert.equal((await b.next("call_ended")).reason, "ended");
+  assert.equal((await a.next("call_ended")).reason, "peer_ended");
+  await a.next("billing", (m) => m.billedMode === "chat");
+  // The session itself carries on.
+  assert.equal(app.hub.sessionOf(ua.id)?.state, "live");
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("in a chat, a call can be declined or left unanswered without ending the chat", async () => {
+  const { a, b, ua } = await chatPair("CALLD1");
+  a.send({ type: "call_start", callMode: "audio" });
+  await b.next("call_incoming");
+  b.send({ type: "call_decline" });
+  assert.equal((await a.next("call_ended")).reason, "peer_declined");
+  assert.equal((await b.next("call_ended")).reason, "declined");
+
+  b.send({ type: "call_start", callMode: "audio" });
+  await a.next("call_incoming");
+  // Nobody answers: it stops ringing after the ring timeout.
+  assert.equal((await b.next("call_ended", () => true, 2000)).reason, "no_answer");
+  assert.equal((await a.next("call_ended")).reason, "no_answer");
+  assert.equal(app.hub.sessionOf(ua.id)?.state, "live");
+
+  // Only one call at a time.
+  a.send({ type: "call_start", callMode: "audio" });
+  await b.next("call_incoming");
+  a.send({ type: "call_start", callMode: "video" });
+  assert.equal((await a.next("error")).code, "call_in_progress");
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("turning the camera on in an audio call switches to the video rate for both", async () => {
+  const { a, b } = await chatPair("CALLS1");
+  a.send({ type: "call_start", callMode: "audio" });
+  await b.next("call_incoming");
+  b.send({ type: "call_accept" });
+  await a.next("call_accepted");
+  a.send({ type: "media", connected: true });
+  b.send({ type: "media", connected: true });
+  await a.next("billing", (m) => m.billedMode === "audio");
+  b.send({ type: "call_switch", callMode: "video" });
+  assert.equal((await a.next("call_mode")).by, "peer");
+  assert.equal((await b.next("call_mode")).by, "me");
+  const v = await a.next("billing", (m) => m.billedMode === "video");
+  assert.equal(v.ratePaisePerMinute, 2400);
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("a dropped call in a chat falls back to the chat rate, then ends the call (not the chat) if it doesn't recover", async () => {
+  const { a, b, ua } = await chatPair("CALLX1");
+  a.send({ type: "call_start", callMode: "audio" });
+  await b.next("call_incoming");
+  b.send({ type: "call_accept" });
+  await a.next("call_accepted");
+  a.send({ type: "media", connected: true });
+  b.send({ type: "media", connected: true });
+  await a.next("billing", (m) => m.billedMode === "audio");
+  b.send({ type: "media", connected: false });
+  await a.next("call_state", (m) => m.state === "reconnecting");
+  await a.next("billing", (m) => m.billedMode === "chat");
+  assert.equal((await a.next("call_ended", () => true, 2000)).reason, "connection_lost");
+  assert.equal(app.hub.sessionOf(ua.id)?.state, "live");
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("delivery and read ticks, and typing / recording status, reach the sender", async () => {
+  const { a, b } = await chatPair("TICK01");
+  a.send({ type: "chat", text: "hello", clientId: "c9" });
+  const mine = await a.next("chat", (m) => m.from === "me");
+  const theirs = await b.next("chat", (m) => m.from === "peer");
+  assert.equal(mine.id, theirs.id);
+  b.send({ type: "receipt", status: "delivered", ids: [theirs.id] });
+  assert.deepEqual((await a.next("receipt")).ids, [mine.id]);
+  b.send({ type: "receipt", status: "read", ids: [theirs.id] });
+  assert.equal((await a.next("receipt", (m) => m.status === "read")).ids[0], mine.id);
+  b.send({ type: "typing", activity: "recording" });
+  assert.equal((await a.next("typing")).activity, "recording");
+  b.send({ type: "typing" });
+  assert.equal((await a.next("typing")).activity, "typing");
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+const JPEG = Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(200, 7)]);
+const M4A = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from("ftypM4A "), Buffer.alloc(200, 3)]);
+
+async function upload(token: string, kind: string, type: string, body: Buffer) {
+  const res = await fetch(`http://${base}/v1/media?kind=${kind}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": type },
+    body: new Uint8Array(body),
+  });
+  return { status: res.status, json: (await res.json()) as Msg };
+}
+
+test("photos and voice notes: uploaded in a session, shared as messages, fetchable only by the two people", async () => {
+  const { a, b, ua, ub } = await chatPair("MEDIA1");
+  const img = await upload(ua.token, "image", "image/jpeg", JPEG);
+  assert.equal(img.status, 201, JSON.stringify(img.json));
+  a.send({ type: "chat", kind: "image", mediaId: img.json.mediaId, width: 640, height: 480, clientId: "i1" });
+  const got = await b.next("chat", (m) => m.from === "peer");
+  assert.equal(got.kind, "image");
+  assert.equal(got.width, 640);
+  const dl = await fetch(`http://${base}/v1/media/${got.mediaId}`, { headers: { authorization: `Bearer ${ub.token}` } });
+  assert.equal(dl.status, 200);
+  assert.equal(dl.headers.get("content-type"), "image/jpeg");
+  assert.deepEqual(Buffer.from(await dl.arrayBuffer()), JPEG);
+
+  const voice = await upload(ub.token, "voice", "audio/mp4", M4A);
+  assert.equal(voice.status, 201);
+  b.send({ type: "chat", kind: "voice", mediaId: voice.json.mediaId, durationMs: 4200 });
+  const v = await a.next("chat", (m) => m.from === "peer" && m.kind === "voice");
+  assert.equal(v.durationMs, 4200);
+
+  // Someone outside the session can't fetch it, or share it as their own.
+  const outsider = await user();
+  const no = await fetch(`http://${base}/v1/media/${got.mediaId}`, { headers: { authorization: `Bearer ${outsider.token}` } });
+  assert.equal(no.status, 404);
+  b.send({ type: "chat", kind: "image", mediaId: img.json.mediaId });
+  assert.equal((await b.next("error")).code, "bad_media");
+
+  // Wrong type, fake content and oversized files are refused.
+  assert.equal((await upload(ua.token, "image", "application/pdf", JPEG)).status, 415);
+  assert.equal((await upload(ua.token, "image", "image/jpeg", M4A)).status, 415);
+  assert.equal((await upload(ua.token, "voice", "audio/mp4", Buffer.concat([M4A, Buffer.alloc(70 * 1024)]))).status, 413);
+  // Not in a session: nothing to share with.
+  assert.equal((await upload(outsider.token, "image", "image/jpeg", JPEG)).status, 409);
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("ending a session removes its photos and voice notes", async () => {
+  const { a, b, ua, sessionId } = await chatPair("MEDIA2");
+  const img = await upload(ua.token, "image", "image/jpeg", JPEG);
+  assert.equal(img.status, 201);
+  const before = media.count;
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  media.deleteRoom(sessionId); // what the hub does after its grace period
+  assert.equal(media.count, before - 1);
+  assert.equal(media.get(img.json.mediaId), null);
   a.close();
   b.close();
 });

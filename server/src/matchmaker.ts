@@ -10,7 +10,11 @@ export interface Searcher {
   /** ISO 3166-1 alpha-2, upper case. */
   country: string;
   joinedAt: number;
-  /** The last person this user was paired with; not re-paired straight away. */
+  /**
+   * The last person this user was randomly paired with. They are not re-paired straight
+   * away (so "Next" shows someone new), but they can be once both have waited a little,
+   * so two people alone online still find each other.
+   */
   lastPartner: string | null;
 }
 
@@ -23,7 +27,11 @@ export type SearchPhase = "regional" | "global";
  * - same mode (chat, audio or video);
  * - filters match both ways: each person's identity is in the other's `wants`;
  * - same country, unless BOTH have searched longer than the regional timeout;
- * - neither has blocked the other, and they were not each other's last partner.
+ * - neither has blocked the other;
+ * - they were not each other's last partner, unless both have waited `rematchAfterMs`.
+ *
+ * Among compatible partners: someone new before a previous partner, then same country,
+ * then whoever has waited longest.
  *
  * A user is in the queue at most once. Pairing removes both from the queue in the
  * same synchronous step, so a user can never be handed to two partners.
@@ -32,10 +40,12 @@ export class Matchmaker {
   private readonly queue = new Map<string, Searcher>();
   private readonly regionalTimeoutMs: number;
   private readonly blocked: (a: string, b: string) => boolean;
+  private readonly rematchAfterMs: number;
 
-  constructor(regionalTimeoutMs: number, blocked: (a: string, b: string) => boolean) {
+  constructor(regionalTimeoutMs: number, blocked: (a: string, b: string) => boolean, rematchAfterMs = 5_000) {
     this.regionalTimeoutMs = regionalTimeoutMs;
     this.blocked = blocked;
+    this.rematchAfterMs = rematchAfterMs;
   }
 
   has(userId: string): boolean {
@@ -94,7 +104,10 @@ export class Matchmaker {
     if (a.userId === b.userId) return false;
     if (a.mode !== b.mode) return false;
     if (!a.wants.has(b.identity) || !b.wants.has(a.identity)) return false;
-    if (a.lastPartner === b.userId || b.lastPartner === a.userId) return false;
+    if (isRematch(a, b)) {
+      const bothWaited = now - a.joinedAt >= this.rematchAfterMs && now - b.joinedAt >= this.rematchAfterMs;
+      if (!bothWaited) return false;
+    }
     if (a.country !== b.country) {
       const bothGlobal = now - a.joinedAt >= this.regionalTimeoutMs && now - b.joinedAt >= this.regionalTimeoutMs;
       if (!bothGlobal) return false;
@@ -102,7 +115,7 @@ export class Matchmaker {
     return !this.blocked(a.userId, b.userId);
   }
 
-  /** Same-country partners first, then whoever has waited longest. */
+  /** Someone new first, then same country, then whoever has waited longest. */
   private bestPartnerFor(s: Searcher, now: number): Searcher | null {
     let best: Searcher | null = null;
     for (const c of this.queue.values()) {
@@ -111,10 +124,20 @@ export class Matchmaker {
         best = c;
         continue;
       }
+      const cNew = !isRematch(s, c);
+      const bestNew = !isRematch(s, best);
+      if (cNew !== bestNew) {
+        if (cNew) best = c;
+        continue;
+      }
       const cLocal = c.country === s.country;
       const bestLocal = best.country === s.country;
       if (cLocal !== bestLocal ? cLocal : c.joinedAt < best.joinedAt) best = c;
     }
     return best;
   }
+}
+
+function isRematch(a: Searcher, b: Searcher): boolean {
+  return a.lastPartner === b.userId || b.lastPartner === a.userId;
 }

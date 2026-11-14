@@ -77,7 +77,7 @@ test("a same-country partner is preferred over an older foreign one", () => {
   assert.deepEqual(pair?.map((p) => p.userId).sort(), ["in1", "in2"]);
 });
 
-test("blocked pairs and the previous partner are skipped", () => {
+test("blocked pairs are always skipped; the previous partner is skipped at first", () => {
   const mm = new Matchmaker(T, (a, b) => [a, b].sort().join() === "a,b");
   mm.add(s("a"), 0);
   assert.equal(mm.add(s("b"), 0), null);
@@ -92,4 +92,36 @@ test("re-adding a user replaces their entry instead of duplicating it", () => {
   mm.add(s("a", { mode: "video" }), 1);
   assert.equal(mm.size, 1);
   assert.equal(mm.add(s("b", { mode: "chat" }), 2), null);
+});
+
+test("the previous partner is matched again once both have waited, so two people alone still meet", () => {
+  const R = 5_000;
+  const mm = new Matchmaker(T, () => false, R);
+  mm.add(s("a", { lastPartner: "b", joinedAt: 0 }), 0);
+  // Straight after "Next": not re-paired.
+  assert.equal(mm.add(s("b", { lastPartner: "a", joinedAt: 0 }), 0), null);
+  assert.deepEqual(mm.sweep(R - 1), []);
+  // Both have waited long enough and nobody else is around: pair them.
+  const pairs = mm.sweep(R);
+  assert.equal(pairs.length, 1);
+  assert.deepEqual(pairs[0]!.map((p) => p.userId).sort(), ["a", "b"]);
+});
+
+test("someone new is preferred over the previous partner", () => {
+  const R = 5_000;
+  const mm = new Matchmaker(T, () => false, R);
+  // old and new only want alpha, and neither is alpha, so they don't pair with each other.
+  mm.add(s("old", { identity: "beta", wants: ["alpha"], lastPartner: "me", joinedAt: 0 }), 0);
+  mm.add(s("new", { identity: "lambda", wants: ["alpha"], joinedAt: 1 }), 1);
+  // Both waiting long enough that "old" would be allowed; "new" still wins.
+  const pair = mm.add(s("me", { lastPartner: "old", joinedAt: 0 }), 10_000);
+  assert.deepEqual(pair?.map((p) => p.userId).sort(), ["me", "new"]);
+});
+
+test("a searcher is never matched with themself", () => {
+  const mm = new Matchmaker(T, () => false);
+  assert.equal(mm.add(s("a"), 0), null);
+  assert.equal(mm.add(s("a"), 1), null);
+  assert.equal(mm.size, 1);
+  assert.deepEqual(mm.sweep(100_000), []);
 });

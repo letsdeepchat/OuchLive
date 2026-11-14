@@ -28,6 +28,32 @@ export type WebhookEvent =
   | { kind: "failed"; orderId: string }
   | { kind: "ignored" };
 
+/** The gateway refused a request. `description` is the gateway's own explanation, safe to show. */
+export class GatewayError extends Error {
+  readonly status: number;
+  readonly gatewayCode: string;
+  readonly description: string;
+  constructor(status: number, gatewayCode: string, description: string) {
+    super(`gateway error ${status} ${gatewayCode}: ${description}`);
+    this.status = status;
+    this.gatewayCode = gatewayCode;
+    this.description = description;
+  }
+}
+
+async function gatewayError(res: Response): Promise<GatewayError> {
+  let code = "";
+  let description = "";
+  try {
+    const body = (await res.json()) as { error?: { code?: unknown; description?: unknown } };
+    code = typeof body.error?.code === "string" ? body.error.code : "";
+    description = typeof body.error?.description === "string" ? body.error.description : "";
+  } catch {
+    // not JSON
+  }
+  return new GatewayError(res.status, code || `HTTP_${res.status}`, description || `HTTP ${res.status}`);
+}
+
 function safeEqualHex(a: string, b: string): boolean {
   const ba = Buffer.from(a, "utf8");
   const bb = Buffer.from(b, "utf8");
@@ -75,7 +101,7 @@ export class RazorpayProvider implements PaymentProvider {
       }),
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`Razorpay order failed: HTTP ${res.status}`);
+    if (!res.ok) throw await gatewayError(res);
     const body = (await res.json()) as { id?: unknown };
     if (typeof body.id !== "string") throw new Error("Razorpay order response had no id");
     return { orderId: body.id };
@@ -91,7 +117,7 @@ export class RazorpayProvider implements PaymentProvider {
       headers: { authorization: this.auth() },
       signal: AbortSignal.timeout(15_000),
     });
-    if (!res.ok) throw new Error(`Razorpay payment lookup failed: HTTP ${res.status}`);
+    if (!res.ok) throw await gatewayError(res);
     const p = (await res.json()) as { status?: string; order_id?: string; amount?: number; currency?: string };
     if (p.order_id !== input.orderId || p.amount !== input.amountPaise || p.currency !== "INR") return "failed" as const;
     if (p.status === "captured") return "captured" as const;
