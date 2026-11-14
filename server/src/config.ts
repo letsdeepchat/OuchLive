@@ -82,7 +82,7 @@ export function loadConfig(): Config {
     // Razorpay's own minimum is ₹1.
     topupMinPaise: int("TOPUP_MIN_PAISE", 1 * 100),
     topupMaxPaise: int("TOPUP_MAX_PAISE", 50_000 * 100),
-    topupPacksPaise: [100, 200, 500, 1000, 2000].map((r) => r * 100),
+    topupPacksPaise: [100, 200, 500, 1000].map((r) => r * 100),
     razorpay: keyId && keySecret && webhookSecret ? { keyId, keySecret, webhookSecret } : null,
     stunUrls: stun.length ? stun : ["stun:stun.l.google.com:19302", "stun:stun1.l.google.com:19302", "stun:stun.cloudflare.com:3478"],
     turnUrls: list("TURN_URLS"),

@@ -102,17 +102,8 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
             return
         }
         is LiveState.InSession -> {
-            val rtc by live.rtc.collectAsStateWithLifecycle()
             Box {
-                SessionScreen(
-                    state = s,
-                    rtc = rtc,
-                    onSend = live::sendChat,
-                    onTyping = live::typing,
-                    onEnd = live::leave,
-                    onNext = live::next,
-                    onReport = live::report
-                )
+                SessionScreen(state = s, live = live)
                 SnackbarHost(snackbar, Modifier.align(Alignment.BottomCenter).padding(bottom = 96.dp))
             }
             return
@@ -176,7 +167,8 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
                     balancePaise = balance,
                     onUpdateLive = { identity, country, done -> live.updateLiveProfile(null, identity, country, done) },
                     onOpenWallet = { nav.navigateTab(Tab.WALLET) },
-                    onOpenSettings = { nav.navigate("settings") }
+                    onOpenSettings = { nav.navigate("settings") },
+                    onDarkMode = vm::setDarkMode
                 )
             }
             composable("settings") {
@@ -267,6 +259,7 @@ private fun WalletTab(live: LiveViewModel, nickname: String) {
     val account by live.account.collectAsStateWithLifecycle()
     val balance by wallet.balancePaise.collectAsStateWithLifecycle()
     val entries by wallet.entries.collectAsStateWithLifecycle()
+    val orders by wallet.orders.collectAsStateWithLifecycle()
     val loading by wallet.loading.collectAsStateWithLifecycle()
     val loadError by wallet.loadError.collectAsStateWithLifecycle()
     val config by live.config.collectAsStateWithLifecycle()
@@ -293,6 +286,7 @@ private fun WalletTab(live: LiveViewModel, nickname: String) {
     WalletScreen(
         balancePaise = balance,
         entries = entries,
+        orders = orders,
         loading = loading,
         loadError = loadError,
         config = config,

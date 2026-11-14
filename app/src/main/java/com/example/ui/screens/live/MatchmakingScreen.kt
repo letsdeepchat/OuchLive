@@ -1,5 +1,7 @@
 package com.example.ui.screens.live
 
+import com.example.ui.components.OuchButton
+import com.example.ui.components.OuchButtonStyle
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
@@ -71,7 +73,7 @@ fun MatchmakingScreen(state: LiveState, myCountry: String, onCancel: () -> Unit)
                 else -> Unit
             }
             Spacer(Modifier.height(8.dp))
-            OutlinedButton(onClick = onCancel, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Cancel") }
+            OuchButton(onClick = onCancel, style = OuchButtonStyle.SECONDARY, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Cancel") }
         }
     }
 }

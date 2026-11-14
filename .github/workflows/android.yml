@@ -52,7 +52,30 @@ jobs:
           : > .env
           if [ -n "$LIVE_SERVER_URL" ]; then echo "LIVE_SERVER_URL=$LIVE_SERVER_URL" >> .env; fi
           if [ -n "$PRIVACY_POLICY_URL" ]; then echo "PRIVACY_POLICY_URL=$PRIVACY_POLICY_URL" >> .env; fi
-      - name: Unit tests
+      # A real server for the app's end-to-end tests (app/src/test/java/com/example/e2e).
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22.20"
+          cache: npm
+          cache-dependency-path: server/package-lock.json
+      - name: Start test server
+        working-directory: server
+        env:
+          PORT: "18090"
+          DB_PATH: ${{ runner.temp }}/e2e/ouchlive.db
+          MEDIA_DIR: ${{ runner.temp }}/e2e/media
+          REGISTER_PER_IP_PER_HOUR: "10000"
+          REMATCH_AFTER_MS: "500"
+          RING_TIMEOUT_MS: "5000"
+        run: |
+          npm ci
+          mkdir -p "$RUNNER_TEMP/e2e"
+          nohup npm start > "$RUNNER_TEMP/e2e/server.log" 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:18090/v1/config > /dev/null && exit 0; sleep 1; done
+          cat "$RUNNER_TEMP/e2e/server.log"; exit 1
+      - name: Unit and end-to-end tests
+        env:
+          E2E_SERVER_URL: http://127.0.0.1:18090
         run: gradle --no-daemon :app:testDebugUnitTest
       - name: Build debug APK
         run: gradle --no-daemon :app:assembleDebug

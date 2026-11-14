@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ExperimentalLayoutApi
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -18,12 +16,8 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -49,15 +43,29 @@ import com.example.live.LiveMode
 import com.example.live.Money
 import com.example.live.ServerConfig
 import com.example.ui.components.AdaptiveContainer
+import com.example.ui.components.OuchButton
+import com.example.ui.components.SelectChip
+import com.example.ui.theme.Success
+import com.example.ui.theme.VioletGradient
+import com.example.domain.TopUpAmount
+import com.example.live.TopUpOrder
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
 import com.example.ui.viewmodel.TopUpState
 import java.text.DateFormat
 import java.util.Date
 
-@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WalletScreen(
     balancePaise: Long?,
     entries: List<LedgerEntry>,
+    orders: List<TopUpOrder> = emptyList(),
     loading: Boolean,
     loadError: String?,
     config: ServerConfig?,
@@ -67,12 +75,18 @@ fun WalletScreen(
     onPay: (Long) -> Unit,
     onDismissTopUp: () -> Unit
 ) {
-    val packs = config?.topupPacksPaise.orEmpty()
+    val packs = config?.topupPacksPaise?.takeIf { it.isNotEmpty() } ?: DEFAULT_PACKS
     var selected by rememberSaveable { mutableStateOf<Long?>(null) }
     var custom by rememberSaveable { mutableStateOf("") }
-    val customPaise = custom.toLongOrNull()?.times(100)
-    val amount = customPaise ?: selected
-    val amountValid = amount != null && config != null && amount in config.topupMinPaise..config.topupMaxPaise
+    val minPaise = config?.topupMinPaise ?: 100
+    val maxPaise = config?.topupMaxPaise ?: 5_000_000
+    val customCheck = TopUpAmount.check(custom, minPaise, maxPaise)
+    val amount: Long? = when (customCheck) {
+        is TopUpAmount.Check.Ok -> customCheck.paise
+        is TopUpAmount.Check.Invalid -> null
+        TopUpAmount.Check.Empty -> selected
+    }
+    val amountValid = amount != null && config != null && amount in minPaise..maxPaise
     val busy = topUp is TopUpState.CreatingOrder || topUp is TopUpState.OpenCheckout || topUp is TopUpState.InCheckout || topUp is TopUpState.Verifying
 
     Scaffold(
@@ -86,10 +100,12 @@ fun WalletScreen(
         AdaptiveContainer(Modifier.padding(padding)) {
             LazyColumn(contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
                 item {
-                    Card(
-                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
-                        modifier = Modifier.fillMaxWidth()
+                    Box(
+                        Modifier.fillMaxWidth()
+                            .shadow(12.dp, RoundedCornerShape(24.dp), ambientColor = MaterialTheme.colorScheme.primary, spotColor = MaterialTheme.colorScheme.primary)
+                            .background(VioletGradient, RoundedCornerShape(24.dp))
                     ) {
+                        CompositionLocalProvider(LocalContentColor provides Color.White) {
                         Column(Modifier.padding(20.dp)) {
                             Text("Balance", style = MaterialTheme.typography.labelLarge)
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -100,7 +116,7 @@ fun WalletScreen(
                                 )
                                 if (loading) {
                                     Spacer(Modifier.width(12.dp))
-                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp)
+                                    CircularProgressIndicator(Modifier.size(18.dp), strokeWidth = 2.dp, color = Color.White)
                                 }
                             }
                             config?.ratesPaisePerMinute?.let { r ->
@@ -109,6 +125,7 @@ fun WalletScreen(
                                     style = MaterialTheme.typography.bodySmall
                                 )
                             }
+                        }
                         }
                     }
                 }
@@ -131,12 +148,14 @@ fun WalletScreen(
                 }
                 if (config?.paymentsEnabled == true) {
                     item {
-                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                             packs.forEach { p ->
-                                FilterChip(
-                                    selected = selected == p && customPaise == null,
+                                SelectChip(
+                                    selected = selected == p && customCheck == TopUpAmount.Check.Empty,
                                     onClick = { selected = p; custom = "" },
-                                    label = { Text(Money.format(p)) }
+                                    label = Money.format(p),
+                                    showCheck = false,
+                                    modifier = Modifier.weight(1f)
                                 )
                             }
                         }
@@ -144,23 +163,29 @@ fun WalletScreen(
                     item {
                         OutlinedTextField(
                             value = custom,
-                            onValueChange = { v -> custom = v.filter { it.isDigit() }.take(6) },
-                            label = { Text("Or enter an amount (₹)") },
+                            onValueChange = { v -> custom = TopUpAmount.clean(v); if (custom.isNotEmpty()) selected = null },
+                            label = { Text("Or enter any amount") },
+                            prefix = { Text("₹ ") },
                             singleLine = true,
                             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
-                            supportingText = { Text("Between ${Money.format(config.topupMinPaise)} and ${Money.format(config.topupMaxPaise)}") },
-                            isError = customPaise != null && !amountValid,
+                            supportingText = {
+                                Text(
+                                    (customCheck as? TopUpAmount.Check.Invalid)?.message
+                                        ?: "Min ${Money.format(minPaise)} · Max ${Money.format(maxPaise)}"
+                                )
+                            },
+                            isError = customCheck is TopUpAmount.Check.Invalid,
                             modifier = Modifier.fillMaxWidth()
                         )
                     }
                     item {
-                        Button(
+                        OuchButton(
                             onClick = { amount?.let(onPay) },
                             enabled = amountValid && !busy,
                             modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                         ) {
-                            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                            else Text(if (amount != null && amountValid) "Pay ${Money.format(amount)} with UPI" else "Pay with UPI")
+                            if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White)
+                            else Text(if (amount != null && amountValid) "Pay ${Money.format(amount)} with UPI" else "Choose an amount", fontWeight = FontWeight.SemiBold)
                         }
                         Text(
                             "Opens your UPI app (Google Pay, PhonePe, Paytm, BHIM…). Money is added only after the payment is confirmed.",
@@ -175,10 +200,11 @@ fun WalletScreen(
                     HorizontalDivider()
                     Text("History", style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(top = 16.dp))
                 }
-                if (entries.isEmpty() && !loading) {
+                val history = walletHistory(entries, orders)
+                if (history.isEmpty() && !loading) {
                     item { Text("No transactions yet.", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant) }
                 }
-                items(entries, key = { it.id }) { e -> LedgerRow(e) }
+                items(history, key = { it.key }) { h -> HistoryRow(h) }
             }
         }
     }
@@ -186,27 +212,64 @@ fun WalletScreen(
     TopUpDialog(topUp, onDismissTopUp)
 }
 
-@Composable
-private fun LedgerRow(e: LedgerEntry) {
-    val credit = e.amountPaise > 0
-    ListItem(
-        headlineContent = {
-            Text(
-                e.note.ifBlank {
-                    when (e.kind) {
-                        "signup_credit" -> "Welcome credit"
-                        "topup" -> "Top-up"
-                        "call_refund" -> "Refund"
-                        else -> "Session"
-                    }
+private val DEFAULT_PACKS = listOf(100L, 200L, 500L, 1000L).map { it * 100 }
+
+/** One line of wallet history: a ledger entry (credit or debit), or a top-up that didn't complete. */
+data class HistoryItem(val key: String, val title: String, val amountPaise: Long, val at: Long, val status: String?)
+
+/**
+ * Credits and debits from the ledger, plus top-ups that failed or were never finished
+ * (paid ones are already in the ledger as a credit), newest first.
+ */
+fun walletHistory(entries: List<LedgerEntry>, orders: List<TopUpOrder>): List<HistoryItem> {
+    val ledger = entries.map { e ->
+        HistoryItem(
+            key = "l${e.id}",
+            title = e.note.ifBlank {
+                when (e.kind) {
+                    "signup_credit" -> "Welcome credit"
+                    "topup" -> "Top-up"
+                    "call_refund" -> "Refund"
+                    else -> "Session"
                 }
-            )
+            },
+            amountPaise = e.amountPaise,
+            at = e.createdAt,
+            status = null
+        )
+    }
+    val unfinished = orders.filter { it.status != "paid" }.map { o ->
+        HistoryItem(
+            key = "o${o.orderId}",
+            title = "Top-up",
+            amountPaise = o.amountPaise,
+            at = o.updatedAt.takeIf { it > 0 } ?: o.createdAt,
+            status = if (o.status == "failed") "Failed" else "Not completed"
+        )
+    }
+    return (ledger + unfinished).sortedByDescending { it.at }
+}
+
+@Composable
+private fun HistoryRow(h: HistoryItem) {
+    val scheme = MaterialTheme.colorScheme
+    ListItem(
+        headlineContent = { Text(h.title) },
+        supportingContent = {
+            Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(h.at)) + (h.status?.let { " · $it" } ?: ""))
         },
-        supportingContent = { Text(DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(e.createdAt))) },
         trailingContent = {
             Text(
-                (if (credit) "+" else "−") + Money.format(kotlin.math.abs(e.amountPaise)),
-                color = if (credit) MaterialTheme.colorScheme.tertiary else MaterialTheme.colorScheme.onSurface,
+                when {
+                    h.status != null -> Money.format(kotlin.math.abs(h.amountPaise))
+                    h.amountPaise > 0 -> "+" + Money.format(h.amountPaise)
+                    else -> "−" + Money.format(kotlin.math.abs(h.amountPaise))
+                },
+                color = when {
+                    h.status != null -> scheme.onSurfaceVariant
+                    h.amountPaise > 0 -> Success
+                    else -> scheme.onSurface
+                },
                 fontWeight = FontWeight.SemiBold
             )
         }
@@ -223,7 +286,7 @@ private fun TopUpDialog(state: TopUpState, onDismiss: () -> Unit) {
             true
         )
         is TopUpState.Credited -> Triple("Money added", "${Money.format(state.amountPaise)} was added to your wallet.", false)
-        is TopUpState.Failed -> Triple("Payment not completed", state.message, false)
+        is TopUpState.Failed -> Triple("Payment didn't go through", state.message, false)
         else -> return
     }
     AlertDialog(

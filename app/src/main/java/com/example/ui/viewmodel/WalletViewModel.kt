@@ -8,6 +8,8 @@ import com.example.live.LiveServices
 import com.example.live.Money
 import com.example.live.PaymentOrder
 import com.example.live.PaymentStatus
+import com.example.live.TopUpOrder
+import com.example.payments.CheckoutErrors
 import com.example.payments.CheckoutResult
 import com.example.payments.PaymentBridge
 import kotlinx.coroutines.Job
@@ -41,6 +43,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
     private val _entries = MutableStateFlow<List<LedgerEntry>>(emptyList())
     val entries: StateFlow<List<LedgerEntry>> = _entries.asStateFlow()
 
+    private val _orders = MutableStateFlow<List<TopUpOrder>>(emptyList())
+    /** Top-up attempts with their status (paid, failed, not finished). */
+    val orders: StateFlow<List<TopUpOrder>> = _orders.asStateFlow()
+
     private val _loading = MutableStateFlow(false)
     val loading: StateFlow<Boolean> = _loading.asStateFlow()
 
@@ -62,9 +68,10 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
             val token = accountDao.get()?.token ?: return@launch
             _loading.value = true
             api.wallet(token)
-                .onSuccess { (balance, list) ->
-                    _balance.value = balance
-                    _entries.value = list
+                .onSuccess { w ->
+                    _balance.value = w.balancePaise
+                    _entries.value = w.entries
+                    _orders.value = w.orders
                     _loadError.value = null
                 }
                 .onFailure { _loadError.value = it.message }
@@ -132,10 +139,13 @@ class WalletViewModel(application: Application) : AndroidViewModel(application) 
                 }
             }
             is CheckoutResult.NotCompleted -> {
+                val why = CheckoutErrors.describe(result.description)
                 _topUp.value = TopUpState.Failed(
                     if (result.cancelled) "Payment cancelled. You weren't charged."
-                    else "The payment didn't go through. If money left your account, it will show here once your bank confirms it, or be refunded."
+                    else (why?.let { "$it. " } ?: "The payment didn't go through. ") +
+                        "If money left your account, it will show here once your bank confirms it, or be refunded."
                 )
+                refresh()
                 // UPI apps sometimes return before the bank confirms. Check quietly a couple of times.
                 lateCheck(order)
             }

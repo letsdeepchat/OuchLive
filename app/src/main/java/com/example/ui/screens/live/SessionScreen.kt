@@ -1,7 +1,17 @@
 package com.example.ui.screens.live
 
+import android.Manifest
+import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -12,6 +22,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -20,121 +31,455 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.Send
-import androidx.compose.material.icons.automirrored.filled.VolumeUp
-import androidx.compose.material.icons.filled.CallEnd
-import androidx.compose.material.icons.filled.Cameraswitch
-import androidx.compose.material.icons.filled.Flag
+import androidx.compose.material.icons.filled.AttachFile
+import androidx.compose.material.icons.filled.Call
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
+import androidx.compose.material.icons.filled.Done
+import androidx.compose.material.icons.filled.DoneAll
+import androidx.compose.material.icons.filled.EmojiEmotions
+import androidx.compose.material.icons.filled.ErrorOutline
+import androidx.compose.material.icons.filled.Keyboard
 import androidx.compose.material.icons.filled.Mic
-import androidx.compose.material.icons.filled.MicOff
 import androidx.compose.material.icons.filled.MoreVert
-import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PhotoCamera
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Schedule
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material.icons.filled.VideocamOff
-import androidx.compose.material.icons.filled.PhoneInTalk
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
-import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.IconButtonDefaults
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
-import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Slider
+import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.semantics.Role
-import androidx.compose.foundation.selection.selectable
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import com.example.live.Countries
+import com.example.live.Delivery
 import com.example.live.LiveMessage
 import com.example.live.LiveMode
-import com.example.live.MediaState
+import com.example.live.MessageKind
 import com.example.live.Money
-import com.example.live.RtcSession
+import com.example.live.PlaybackState
 import com.example.ui.components.Avatar
-import com.example.ui.components.IdentityBadge
-import com.example.ui.components.KeepScreenOn
-import com.example.ui.components.PeerLine
-import com.example.ui.components.RealPersonBadge
-import com.example.ui.components.VideoView
+import com.example.ui.components.OuchButton
+import com.example.ui.components.OuchButtonStyle
 import com.example.ui.components.formatDuration
 import com.example.ui.components.rememberElapsedSeconds
+import com.example.ui.components.tactile
+import com.example.ui.theme.Danger
+import com.example.ui.theme.LocalOuchColors
+import com.example.ui.theme.VioletGradient
+import com.example.ui.viewmodel.CallPhase
 import com.example.ui.viewmodel.LiveState
+import com.example.ui.viewmodel.LiveViewModel
 import java.text.DateFormat
 import java.util.Date
 
 private val REPORT_REASONS = listOf("Nudity or sexual content", "Harassment or hate", "Seems under 18", "Spam or scam", "Something else")
 
+/** The tick colour for "read", picked to stand out on the violet bubble. */
+private val ReadTick = Color(0xFF7DD3FC)
+
+private val EMOJIS = listOf(
+    "😀", "😂", "🤣", "😊", "😍", "🥰", "😘", "😉", "😎", "🤩", "🥳", "😇",
+    "🙂", "🤔", "😅", "😬", "😴", "😢", "😭", "😡", "🤯", "😱", "🤗", "🙄",
+    "👍", "👎", "👏", "🙏", "🙌", "👋", "🤝", "💪", "✌️", "🤞", "👌", "🫶",
+    "❤️", "💜", "💔", "🔥", "✨", "🎉", "💯", "⭐", "🌙", "☀️", "🌹", "🍕"
+)
+
+/** What the person asked for that needs the microphone or camera first. */
+private enum class NeedsPermission { RECORD, AUDIO_CALL, VIDEO_CALL, ACCEPT, CAMERA_PHOTO }
+
+/**
+ * A live session. The chat is always there (WhatsApp-style); a call (a random audio/video
+ * session, or a call started from the chat) covers it full screen and can be minimised.
+ */
 @Composable
-fun SessionScreen(
-    state: LiveState.InSession,
-    rtc: RtcSession?,
-    onSend: (String) -> Unit,
-    onTyping: () -> Unit,
-    onEnd: () -> Unit,
-    onNext: () -> Unit,
-    onReport: (String) -> Unit
-) {
+fun SessionScreen(state: LiveState.InSession, live: LiveViewModel) {
+    val context = LocalContext.current
+    val rtc by live.rtc.collectAsState()
     var confirmEnd by rememberSaveable { mutableStateOf(false) }
     var reporting by rememberSaveable { mutableStateOf(false) }
-    BackHandler { confirmEnd = true }
-    if (state.mode != LiveMode.CHAT) KeepScreenOn()
+    var pending by remember { mutableStateOf<NeedsPermission?>(null) }
+    var photoToConfirm by remember { mutableStateOf<Any?>(null) } // Uri or Bitmap
 
-    when (state.mode) {
-        LiveMode.CHAT -> ChatSession(state, onSend, onTyping, onEnd = { confirmEnd = true }, onNext, onReport = { reporting = true })
-        LiveMode.AUDIO, LiveMode.VIDEO -> CallSession(state, rtc, onEnd = onEnd, onNext = onNext, onReport = { reporting = true })
+    val call = state.call
+    val showCall = call != null && state.callScreenOpen
+
+    // Read receipts go out only while the chat is actually on screen.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    DisposableEffect(lifecycle, showCall) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_RESUME -> live.setChatVisible(!showCall)
+                Lifecycle.Event.ON_PAUSE -> live.setChatVisible(false)
+                else -> Unit
+            }
+        }
+        lifecycle.addObserver(obs)
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) live.setChatVisible(!showCall)
+        onDispose { lifecycle.removeObserver(obs) }
+    }
+
+    val pickPhoto = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { uri: Uri? ->
+        if (uri != null) photoToConfirm = uri
+    }
+    val takePhoto = rememberLauncherForActivityResult(ActivityResultContracts.TakePicturePreview()) { bmp: Bitmap? ->
+        if (bmp != null) photoToConfirm = bmp
+    }
+
+    fun run(action: NeedsPermission) {
+        when (action) {
+            NeedsPermission.RECORD -> live.startRecording()
+            NeedsPermission.AUDIO_CALL -> live.startCall(LiveMode.AUDIO)
+            NeedsPermission.VIDEO_CALL -> live.startCall(LiveMode.VIDEO)
+            NeedsPermission.ACCEPT -> live.acceptCall()
+            NeedsPermission.CAMERA_PHOTO -> try {
+                takePhoto.launch(null)
+            } catch (e: Exception) {
+                live.showMessage("No camera app was found on this phone.")
+            }
+        }
+    }
+
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { result ->
+        val action = pending
+        pending = null
+        if (action != null && result.values.all { it }) run(action)
+        else if (action != null) live.showMessage(
+            when (action) {
+                NeedsPermission.RECORD -> "Allow the microphone to record voice notes."
+                NeedsPermission.CAMERA_PHOTO -> "Allow the camera to take a photo."
+                NeedsPermission.AUDIO_CALL -> "Allow the microphone for voice calls."
+                else -> "Allow the camera and microphone for video calls."
+            }
+        )
+    }
+
+    fun withPermissions(action: NeedsPermission) {
+        val needed = when (action) {
+            NeedsPermission.RECORD, NeedsPermission.AUDIO_CALL -> listOf(Manifest.permission.RECORD_AUDIO)
+            NeedsPermission.VIDEO_CALL -> listOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+            NeedsPermission.CAMERA_PHOTO -> listOf(Manifest.permission.CAMERA)
+            NeedsPermission.ACCEPT -> buildList {
+                add(Manifest.permission.RECORD_AUDIO)
+                if (call?.mode == LiveMode.VIDEO) add(Manifest.permission.CAMERA)
+            }
+        }
+        val missing = needed.filter { ContextCompat.checkSelfPermission(context, it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) run(action) else {
+            pending = action
+            permissions.launch(missing.toTypedArray())
+        }
+    }
+
+    // Back: minimise the call; in the chat, leave (asking first while money is being spent).
+    BackHandler {
+        when {
+            showCall && call?.phase == CallPhase.INCOMING -> Unit
+            showCall && state.mode == LiveMode.CHAT -> live.openCallScreen(false)
+            showCall -> live.openCallScreen(false)
+            state.billing -> confirmEnd = true
+            else -> live.leave()
+        }
+    }
+
+    if (showCall && call != null) {
+        CallScreen(
+            state = state,
+            call = call,
+            rtc = rtc,
+            onAccept = { withPermissions(NeedsPermission.ACCEPT) },
+            onDecline = live::declineCall,
+            onEnd = live::endCall,
+            onToggleVideo = {
+                if (call.mode == LiveMode.AUDIO && ContextCompat.checkSelfPermission(context, Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+                    live.showMessage("Allow the camera in Settings to turn on video.")
+                } else live.toggleVideo()
+            },
+            onMinimize = { live.openCallScreen(false) },
+            onNext = live::next,
+            onReport = { reporting = true }
+        )
+    } else {
+        ChatScreen(
+            state = state,
+            live = live,
+            onBack = { if (state.billing) confirmEnd = true else live.leave() },
+            onCall = { mode -> withPermissions(if (mode == LiveMode.VIDEO) NeedsPermission.VIDEO_CALL else NeedsPermission.AUDIO_CALL) },
+            onRecord = { withPermissions(NeedsPermission.RECORD) },
+            onPickPhoto = { pickPhoto.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+            onTakePhoto = { withPermissions(NeedsPermission.CAMERA_PHOTO) },
+            onReport = { reporting = true },
+            onEnd = { confirmEnd = true }
+        )
+    }
+
+    photoToConfirm?.let { photo ->
+        PhotoConfirmDialog(
+            photo = photo,
+            onDismiss = { photoToConfirm = null },
+            onSend = {
+                photoToConfirm = null
+                when (photo) {
+                    is Uri -> live.sendImage(photo)
+                    is Bitmap -> live.sendImage(photo)
+                }
+            }
+        )
     }
 
     if (confirmEnd) {
         AlertDialog(
             onDismissRequest = { confirmEnd = false },
-            title = { Text("End this ${if (state.mode == LiveMode.CHAT) "chat" else "call"}?") },
-            confirmButton = { TextButton(onClick = { confirmEnd = false; onEnd() }) { Text("End") } },
+            title = { Text("Leave this ${if (call != null) "call" else "chat"}?") },
+            text = {
+                Text(
+                    "You're being charged ${Money.perMinute(state.ratePaisePerMinute)} while you're both here. " +
+                        "Leaving ends the session for both of you and stops billing."
+                )
+            },
+            confirmButton = { TextButton(onClick = { confirmEnd = false; live.leave() }) { Text("Leave", color = Danger) } },
             dismissButton = { TextButton(onClick = { confirmEnd = false }) { Text("Stay") } }
         )
     }
-    if (reporting) ReportDialog(onDismiss = { reporting = false }, onReport = { reporting = false; onReport(it) })
+    if (reporting) ReportDialog(onDismiss = { reporting = false }, onReport = { reporting = false; live.report(it) })
 }
 
-/** Connection, timer and balance, in one line. */
 @Composable
-private fun StatusLine(state: LiveState.InSession, media: MediaState?, color: Color) {
+private fun ChatScreen(
+    state: LiveState.InSession,
+    live: LiveViewModel,
+    onBack: () -> Unit,
+    onCall: (LiveMode) -> Unit,
+    onRecord: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onTakePhoto: () -> Unit,
+    onReport: () -> Unit,
+    onEnd: () -> Unit
+) {
+    val ouch = LocalOuchColors.current
+    val recordingMs by live.recordingMs.collectAsState()
+    val mediaVersion by live.media.version.collectAsState()
+    val playback by live.player.state.collectAsState()
+    val balance by live.balancePaise.collectAsState()
+    var viewing by remember { mutableStateOf<String?>(null) }
+
+    Column(Modifier.fillMaxSize().background(ouch.chatBackground).imePadding()) {
+        ChatHeader(state, onBack, onCall, onReport, onEnd, onNext = live::next)
+        BillingStrip(state, balance)
+        if (state.call != null && !state.callScreenOpen) ReturnToCallBanner(state) { live.openCallScreen(true) }
+        if (state.lowBalance) LowBalanceBanner(state)
+
+        val listState = rememberLazyListState()
+        LaunchedEffect(state.messages.size) {
+            if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.size - 1)
+        }
+        LazyColumn(
+            state = listState,
+            modifier = Modifier.weight(1f).fillMaxWidth(),
+            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            item(key = "intro") {
+                SystemLine(
+                    if (state.kind == "code") "Connected with ${state.peer.nickname} by room code. Messages, photos and voice notes aren't stored after the session."
+                    else "You're chatting with ${state.peer.nickname}. Be kind. You can report and block anyone from the ⋮ menu."
+                )
+            }
+            items(state.messages, key = { it.clientId ?: it.id }) { m ->
+                when {
+                    m.system -> SystemLine(m.text)
+                    else -> MessageRow(
+                        m = m,
+                        mediaVersion = mediaVersion,
+                        live = live,
+                        playback = playback,
+                        onOpenImage = { viewing = it }
+                    )
+                }
+            }
+        }
+
+        val rec = recordingMs
+        if (rec != null) RecordingBar(rec, onCancel = live::cancelRecording, onSend = live::stopRecordingAndSend)
+        else Composer(
+            onSend = live::sendChat,
+            onTyping = live::typing,
+            onRecord = onRecord,
+            onPickPhoto = onPickPhoto,
+            onTakePhoto = onTakePhoto
+        )
+    }
+
+    viewing?.let { key ->
+        val bmp = live.media.image(key)
+        if (bmp != null) FullScreenImage(bmp) { viewing = null } else viewing = null
+    }
+}
+
+@Composable
+private fun ChatHeader(
+    state: LiveState.InSession,
+    onBack: () -> Unit,
+    onCall: (LiveMode) -> Unit,
+    onReport: () -> Unit,
+    onEnd: () -> Unit,
+    onNext: () -> Unit
+) {
+    var menu by remember { mutableStateOf(false) }
+    // Re-check the status every second so "typing…" fades on its own.
+    val tick = rememberElapsedSeconds(state.matchedAt)
+    val status = remember(tick, state.peerActivity, state.peerActivityAt, state.call) { peerStatusText(state) }
+    val active = status != "Online"
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .background(VioletGradient)
+            .statusBarsPadding()
+            .padding(horizontal = 4.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        HeaderIcon(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
+        Avatar(state.peer.nickname, 40.dp)
+        Column(Modifier.weight(1f).padding(start = 10.dp)) {
+            Text(
+                "${state.peer.nickname} ${Countries.flag(state.peer.country)}",
+                color = Color.White,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.SemiBold,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                status,
+                color = if (active) Color.White else Color.White.copy(alpha = 0.8f),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal,
+                maxLines = 1
+            )
+        }
+        val canCall = state.call == null
+        HeaderIcon(Icons.Default.Videocam, "Video call", { onCall(LiveMode.VIDEO) }, enabled = canCall)
+        HeaderIcon(Icons.Default.Call, "Voice call", { onCall(LiveMode.AUDIO) }, enabled = canCall)
+        Box {
+            HeaderIcon(Icons.Default.MoreVert, "More", { menu = true })
+            DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
+                if (state.kind == "random") DropdownMenuItem(text = { Text("Next person") }, onClick = { menu = false; onNext() })
+                DropdownMenuItem(text = { Text("Report and block") }, onClick = { menu = false; onReport() })
+                DropdownMenuItem(text = { Text("End session", color = Danger) }, onClick = { menu = false; onEnd() })
+            }
+        }
+    }
+}
+
+@Composable
+private fun HeaderIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
+    Box(
+        Modifier.size(44.dp).tactile(onClick = onClick, enabled = enabled, shape = CircleShape),
+        contentAlignment = Alignment.Center
+    ) {
+        Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = if (enabled) 1f else 0.4f))
+    }
+}
+
+/** Timer, rate and balance: you always see what the session costs. */
+@Composable
+private fun BillingStrip(state: LiveState.InSession, balance: Long?) {
     val seconds = rememberElapsedSeconds(state.connectedAt)
     val text = when {
-        media == MediaState.RECONNECTING -> "Reconnecting… billing paused"
-        state.mode != LiveMode.CHAT && !state.billing && state.connectedAt == null -> "Connecting… not charged yet"
+        !state.billing && state.connectedAt == null -> "Connecting… not charged yet"
         !state.billing -> "Paused · not charged"
-        else -> "${formatDuration(seconds)} · ${Money.perMinute(state.ratePaisePerMinute)}"
+        else -> "${formatDuration(seconds)} · ${Money.perMinute(state.ratePaisePerMinute)}" + (balance?.let { " · Balance ${Money.format(it)}" } ?: "")
     }
-    Text(text, style = MaterialTheme.typography.labelMedium, color = color)
+    Surface(color = MaterialTheme.colorScheme.primary.copy(alpha = 0.10f), modifier = Modifier.fillMaxWidth()) {
+        Text(
+            text,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.primary,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.padding(vertical = 5.dp)
+        )
+    }
+}
+
+@Composable
+private fun ReturnToCallBanner(state: LiveState.InSession, onClick: () -> Unit) {
+    val call = state.call ?: return
+    val seconds = rememberElapsedSeconds(call.connectedAt)
+    val label = when (call.phase) {
+        CallPhase.INCOMING -> "Incoming ${if (call.mode == LiveMode.VIDEO) "video" else "voice"} call · tap to answer"
+        CallPhase.OUTGOING -> "Ringing… tap to return to the call"
+        CallPhase.ACTIVE -> "Tap to return to the call · ${formatDuration(seconds)}"
+        else -> "Connecting the call… tap to return"
+    }
+    Row(
+        Modifier.fillMaxWidth().tactile(onClick = onClick, shape = RoundedCornerShape(0.dp)).background(Color(0xFF16A34A)).padding(horizontal = 16.dp, vertical = 10.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Icon(if (call.mode == LiveMode.VIDEO) Icons.Default.Videocam else Icons.Default.Call, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text(label, color = Color.White, style = MaterialTheme.typography.labelLarge)
+    }
 }
 
 @Composable
 private fun LowBalanceBanner(state: LiveState.InSession) {
-    if (!state.lowBalance) return
     Surface(color = MaterialTheme.colorScheme.errorContainer, modifier = Modifier.fillMaxWidth()) {
         Text(
             "Your balance runs out in about ${state.secondsLeft ?: 60} seconds. The session will end on its own; top up in Wallet afterwards.",
@@ -145,266 +490,346 @@ private fun LowBalanceBanner(state: LiveState.InSession) {
     }
 }
 
-// ---- text chat -------------------------------------------------------------
-
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun ChatSession(
-    state: LiveState.InSession,
-    onSend: (String) -> Unit,
-    onTyping: () -> Unit,
-    onEnd: () -> Unit,
-    onNext: () -> Unit,
-    onReport: () -> Unit
-) {
-    var draft by rememberSaveable { mutableStateOf("") }
-    var menu by rememberSaveable { mutableStateOf(false) }
-    val listState = rememberLazyListState()
-    val peerTyping = System.currentTimeMillis() - state.peerTypingAt < 4_000
-    LaunchedEffect(state.messages.size) {
-        if (state.messages.isNotEmpty()) listState.animateScrollToItem(state.messages.lastIndex)
-    }
-
-    Scaffold(
-        topBar = {
-            TopAppBar(
-                title = {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Avatar(state.peer.nickname, 36.dp)
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            PeerLine(state.peer)
-                            StatusLine(state, null, MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                },
-                actions = {
-                    if (state.kind == "random") {
-                        IconButton(onClick = onNext) { Icon(Icons.Default.SkipNext, contentDescription = "Next person") }
-                    }
-                    IconButton(onClick = onEnd) { Icon(Icons.Default.CallEnd, contentDescription = "End chat", tint = MaterialTheme.colorScheme.error) }
-                    Box {
-                        IconButton(onClick = { menu = true }) { Icon(Icons.Default.MoreVert, contentDescription = "More") }
-                        DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Report and block") },
-                                leadingIcon = { Icon(Icons.Default.Flag, contentDescription = null) },
-                                onClick = { menu = false; onReport() }
-                            )
-                        }
-                    }
-                }
+private fun SystemLine(text: String) {
+    Box(Modifier.fillMaxWidth().padding(vertical = 6.dp), contentAlignment = Alignment.Center) {
+        Surface(color = MaterialTheme.colorScheme.surface.copy(alpha = 0.92f), shape = RoundedCornerShape(10.dp), shadowElevation = 1.dp) {
+            Text(
+                text,
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier.widthIn(max = 320.dp).padding(horizontal = 12.dp, vertical = 6.dp)
             )
         }
-    ) { padding ->
-        Column(Modifier.fillMaxSize().padding(padding).imePadding()) {
-            LowBalanceBanner(state)
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                item {
-                    Column(Modifier.fillMaxWidth().padding(bottom = 8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            RealPersonBadge()
-                            IdentityBadge(state.peer.identity)
-                        }
-                        Spacer(Modifier.height(6.dp))
-                        Text(
-                            "You're chatting 1-on-1 with ${state.peer.nickname}. Say hi! Messages aren't stored on our server.",
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            textAlign = TextAlign.Center
-                        )
-                    }
-                }
-                items(state.messages, key = { it.id }) { Bubble(it) }
-                if (peerTyping) {
-                    item {
-                        Text("${state.peer.nickname} is typing…", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
+    }
+}
+
+private val timeFormat: DateFormat = DateFormat.getTimeInstance(DateFormat.SHORT)
+
+@Composable
+private fun MessageRow(
+    m: LiveMessage,
+    mediaVersion: Int,
+    live: LiveViewModel,
+    playback: PlaybackState,
+    onOpenImage: (String) -> Unit
+) {
+    val ouch = LocalOuchColors.current
+    val mine = m.fromMe
+    val shape = if (mine) RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp) else RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp)
+    val bg: Brush = if (mine) VioletGradient else SolidColor(ouch.peerBubble)
+    val fg = if (mine) Color.White else ouch.onPeerBubble
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
+        Column(
+            Modifier
+                .widthIn(max = 300.dp)
+                .clip(shape)
+                .background(bg, shape)
+                .padding(if (m.kind == MessageKind.IMAGE) 4.dp else 0.dp)
+        ) {
+            when (m.kind) {
+                MessageKind.TEXT -> Text(
+                    m.text,
+                    color = fg,
+                    style = MaterialTheme.typography.bodyLarge,
+                    modifier = Modifier.padding(start = 12.dp, end = 12.dp, top = 8.dp)
+                )
+                MessageKind.IMAGE -> ImageContent(m, mediaVersion, live, onOpenImage)
+                MessageKind.VOICE -> VoiceContent(m, mediaVersion, live, playback, fg)
             }
             Row(
-                Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 8.dp),
+                Modifier.align(Alignment.End).padding(start = 12.dp, end = 10.dp, bottom = 6.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                Text(timeFormat.format(Date(m.sentAt)), color = fg.copy(alpha = 0.75f), fontSize = 11.sp)
+                if (mine) DeliveryTick(m.delivery)
+            }
+        }
+    }
+}
+
+@Composable
+fun DeliveryTick(delivery: Delivery) {
+    val (icon, tint, label) = when (delivery) {
+        Delivery.SENDING -> Triple(Icons.Default.Schedule, Color.White.copy(alpha = 0.7f), "Sending")
+        Delivery.SENT -> Triple(Icons.Default.Done, Color.White.copy(alpha = 0.8f), "Sent")
+        Delivery.DELIVERED -> Triple(Icons.Default.DoneAll, Color.White.copy(alpha = 0.8f), "Delivered")
+        Delivery.READ -> Triple(Icons.Default.DoneAll, ReadTick, "Read")
+        Delivery.FAILED -> Triple(Icons.Default.ErrorOutline, Color(0xFFFFB4AB), "Not sent")
+    }
+    Icon(icon, contentDescription = label, tint = tint, modifier = Modifier.size(16.dp))
+}
+
+@Composable
+private fun ImageContent(m: LiveMessage, mediaVersion: Int, live: LiveViewModel, onOpenImage: (String) -> Unit) {
+    val key = m.mediaId ?: m.localPath
+    LaunchedEffect(m.mediaId) { if (m.mediaId != null) live.loadMedia(m) }
+    val bmp = remember(key, mediaVersion) { key?.let { live.media.image(it) } ?: m.localPath?.let { live.media.image(it) } }
+    val ratio = if (m.width > 0 && m.height > 0) (m.width.toFloat() / m.height).coerceIn(0.5f, 2f) else 1f
+    Box(
+        Modifier
+            .width(240.dp)
+            .aspectRatio(ratio)
+            .clip(RoundedCornerShape(14.dp))
+            .background(Color.Black.copy(alpha = 0.15f))
+            .then(if (bmp != null && key != null) Modifier.tactile(onClick = { onOpenImage(if (live.media.image(key) != null) key else m.localPath ?: key) }, shape = RoundedCornerShape(14.dp)) else Modifier),
+        contentAlignment = Alignment.Center
+    ) {
+        if (bmp != null) {
+            Image(bmp.asImageBitmap(), contentDescription = "Photo", contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+        } else {
+            CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = Color.White)
+        }
+        if (m.delivery == Delivery.SENDING) {
+            Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.3f)), contentAlignment = Alignment.Center) {
+                CircularProgressIndicator(Modifier.size(28.dp), strokeWidth = 2.dp, color = Color.White)
+            }
+        }
+    }
+}
+
+@Composable
+private fun VoiceContent(m: LiveMessage, mediaVersion: Int, live: LiveViewModel, playback: PlaybackState, fg: Color) {
+    val key = m.mediaId ?: m.localPath
+    LaunchedEffect(m.mediaId) { if (m.mediaId != null) live.loadMedia(m) }
+    val ready = remember(key, mediaVersion) { key != null && (live.media.voiceFile(key) != null || (m.localPath != null && live.media.voiceFile(m.localPath) != null)) }
+    val isThis = playback.key == key && key != null
+    val duration = if (isThis && playback.durationMs > 0) playback.durationMs else m.durationMs
+    val position = if (isThis) playback.positionMs else 0
+    var dragging by remember { mutableStateOf(false) }
+    var dragValue by remember { mutableFloatStateOf(0f) }
+    Row(
+        Modifier.width(250.dp).padding(start = 6.dp, end = 12.dp, top = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Box(
+            Modifier.size(42.dp).tactile(onClick = { live.playVoice(m) }, enabled = ready, shape = CircleShape)
+                .background(fg.copy(alpha = 0.18f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            if (!ready) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = fg)
+            else Icon(
+                if (isThis && playback.playing) Icons.Default.Pause else Icons.Default.PlayArrow,
+                contentDescription = if (isThis && playback.playing) "Pause" else "Play voice note",
+                tint = fg
+            )
+        }
+        Column(Modifier.weight(1f).padding(start = 4.dp)) {
+            Slider(
+                value = if (dragging) dragValue else if (duration > 0) (position.toFloat() / duration).coerceIn(0f, 1f) else 0f,
+                onValueChange = { dragging = true; dragValue = it },
+                onValueChangeFinished = { dragging = false; if (key != null) live.player.seek(key, dragValue) },
+                enabled = isThis,
+                colors = SliderDefaults.colors(
+                    thumbColor = fg, activeTrackColor = fg, inactiveTrackColor = fg.copy(alpha = 0.3f),
+                    disabledThumbColor = fg.copy(alpha = 0.7f), disabledInactiveTrackColor = fg.copy(alpha = 0.3f), disabledActiveTrackColor = fg
+                ),
+                modifier = Modifier.height(24.dp)
+            )
+            Text(
+                formatDuration(((if (isThis && position > 0) position else duration) / 1000)),
+                color = fg.copy(alpha = 0.8f),
+                fontSize = 11.sp,
+                modifier = Modifier.padding(start = 6.dp)
+            )
+        }
+        Icon(Icons.Default.Mic, contentDescription = null, tint = fg.copy(alpha = 0.7f), modifier = Modifier.size(18.dp))
+    }
+}
+
+@Composable
+private fun Composer(
+    onSend: (String) -> Unit,
+    onTyping: () -> Unit,
+    onRecord: () -> Unit,
+    onPickPhoto: () -> Unit,
+    onTakePhoto: () -> Unit
+) {
+    var draft by rememberSaveable { mutableStateOf("") }
+    var emojiOpen by rememberSaveable { mutableStateOf(false) }
+    val keyboard = LocalSoftwareKeyboardController.current
+    val focus = LocalFocusManager.current
+    val scheme = MaterialTheme.colorScheme
+    Column(Modifier.fillMaxWidth().navigationBarsPadding()) {
+        Row(Modifier.fillMaxWidth().padding(horizontal = 6.dp, vertical = 6.dp), verticalAlignment = Alignment.Bottom) {
+            Row(
+                Modifier
+                    .weight(1f)
+                    .heightIn(min = 50.dp)
+                    .background(scheme.surface, RoundedCornerShape(26.dp))
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = {
-                        draft = it.take(1000)
-                        onTyping()
-                    },
-                    placeholder = { Text("Message") },
-                    maxLines = 4,
-                    shape = RoundedCornerShape(24.dp),
-                    modifier = Modifier.weight(1f)
-                )
-                Spacer(Modifier.width(8.dp))
-                FilledIconButton(
-                    onClick = {
-                        onSend(draft)
-                        draft = ""
-                    },
-                    enabled = draft.isNotBlank()
-                ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send") }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Bubble(m: LiveMessage) {
-    val time = DateFormat.getTimeInstance(DateFormat.SHORT).format(Date(m.sentAt))
-    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (m.fromMe) Arrangement.End else Arrangement.Start) {
-        Surface(
-            color = if (m.fromMe) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-            contentColor = if (m.fromMe) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-            shape = RoundedCornerShape(
-                topStart = 18.dp, topEnd = 18.dp,
-                bottomStart = if (m.fromMe) 18.dp else 4.dp,
-                bottomEnd = if (m.fromMe) 4.dp else 18.dp
-            ),
-            modifier = Modifier.widthIn(max = 300.dp)
-        ) {
-            Column(Modifier.padding(horizontal = 14.dp, vertical = 8.dp)) {
-                Text(m.text, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    if (m.pending) "Sending…" else time,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.align(Alignment.End)
-                )
-            }
-        }
-    }
-}
-
-// ---- audio / video ---------------------------------------------------------
-
-@Composable
-private fun CallSession(state: LiveState.InSession, rtc: RtcSession?, onEnd: () -> Unit, onNext: () -> Unit, onReport: () -> Unit) {
-    val media by (rtc?.state ?: kotlinx.coroutines.flow.MutableStateFlow(MediaState.CONNECTING)).collectAsState()
-    val remote by (rtc?.remoteVideo ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
-    val local by (rtc?.localVideo ?: kotlinx.coroutines.flow.MutableStateFlow(null)).collectAsState()
-    val micOn by (rtc?.micOn ?: kotlinx.coroutines.flow.MutableStateFlow(true)).collectAsState()
-    val cameraOn by (rtc?.cameraOn ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
-    val speakerOn by (rtc?.speakerOn ?: kotlinx.coroutines.flow.MutableStateFlow(false)).collectAsState()
-    val video = state.mode == LiveMode.VIDEO
-    val dark = Color(0xFF0F081D)
-
-    Box(Modifier.fillMaxSize().background(dark)) {
-        val remoteTrack = remote
-        if (video && remoteTrack != null && media == MediaState.CONNECTED) {
-            VideoView(remoteTrack, mirror = false, modifier = Modifier.fillMaxSize())
-        } else {
-            Column(
-                Modifier.align(Alignment.Center).padding(24.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                Avatar(state.peer.nickname, 120.dp)
-                Text(
-                    when (media) {
-                        MediaState.CONNECTING -> "Connecting…"
-                        MediaState.RECONNECTING -> "Reconnecting…"
-                        MediaState.FAILED -> "Connection failed"
-                        MediaState.CONNECTED -> if (video) "Camera off" else "Connected"
-                    },
-                    color = Color.White.copy(alpha = 0.8f),
-                    style = MaterialTheme.typography.bodyLarge
-                )
-            }
-        }
-
-        // Partner info on top.
-        Column(
-            Modifier.fillMaxWidth().statusBarsPadding()
-                .background(Color.Black.copy(alpha = 0.35f))
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    PeerLine(state.peer, color = Color.White)
-                    StatusLine(state, media, Color.White.copy(alpha = 0.85f))
+                ComposerIcon(
+                    if (emojiOpen) Icons.Default.Keyboard else Icons.Default.EmojiEmotions,
+                    if (emojiOpen) "Show keyboard" else "Emoji"
+                ) {
+                    if (emojiOpen) emojiOpen = false else {
+                        keyboard?.hide()
+                        emojiOpen = true
+                    }
                 }
-                RealPersonBadge()
-                Spacer(Modifier.width(6.dp))
-                IdentityBadge(state.peer.identity)
+                Box(Modifier.weight(1f).padding(vertical = 12.dp)) {
+                    if (draft.isEmpty()) Text("Message", color = scheme.onSurfaceVariant, style = MaterialTheme.typography.bodyLarge)
+                    BasicTextField(
+                        value = draft,
+                        onValueChange = {
+                            draft = it.take(1000)
+                            if (it.isNotBlank()) onTyping()
+                        },
+                        textStyle = MaterialTheme.typography.bodyLarge.copy(color = scheme.onSurface),
+                        cursorBrush = SolidColor(scheme.primary),
+                        maxLines = 5,
+                        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                ComposerIcon(Icons.Default.AttachFile, "Send a photo", onPickPhoto)
+                if (draft.isBlank()) ComposerIcon(Icons.Default.PhotoCamera, "Take a photo", onTakePhoto)
             }
-            if (state.lowBalance) {
-                Spacer(Modifier.height(8.dp))
-                Text(
-                    "Balance runs out in about ${state.secondsLeft ?: 60}s. The call will end on its own.",
-                    color = Color(0xFFFFB4AB),
-                    style = MaterialTheme.typography.labelMedium
+            Spacer(Modifier.width(6.dp))
+            val canSend = draft.isNotBlank()
+            Box(
+                Modifier
+                    .size(50.dp)
+                    .tactile(
+                        onClick = {
+                            if (canSend) {
+                                onSend(draft)
+                                draft = ""
+                            } else {
+                                focus.clearFocus()
+                                onRecord()
+                            }
+                        },
+                        shape = CircleShape
+                    )
+                    .background(VioletGradient, CircleShape),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    if (canSend) Icons.AutoMirrored.Filled.Send else Icons.Default.Mic,
+                    contentDescription = if (canSend) "Send" else "Record a voice note",
+                    tint = Color.White
                 )
             }
         }
-
-        // Your own camera, picture-in-picture.
-        val localTrack = local
-        if (video && localTrack != null && cameraOn) {
-            Box(
-                Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 96.dp, end = 16.dp)
-                    .width(108.dp).aspectRatio(3f / 4f).clip(RoundedCornerShape(16.dp))
+        AnimatedVisibility(emojiOpen) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(44.dp),
+                modifier = Modifier.fillMaxWidth().height(220.dp).background(scheme.surface),
+                contentPadding = PaddingValues(8.dp)
             ) {
-                VideoView(localTrack, mirror = true, modifier = Modifier.fillMaxSize(), onTop = true)
+                items(EMOJIS) { e ->
+                    Box(
+                        Modifier.size(44.dp).tactile(onClick = { draft = (draft + e).take(1000); onTyping() }, shape = RoundedCornerShape(10.dp)),
+                        contentAlignment = Alignment.Center
+                    ) { Text(e, fontSize = 24.sp) }
+                }
             }
         }
+    }
+}
 
-        // Controls.
+@Composable
+private fun ComposerIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
+    Box(Modifier.size(42.dp).tactile(onClick = onClick, shape = CircleShape), contentAlignment = Alignment.Center) {
+        Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun RecordingBar(elapsedMs: Long, onCancel: () -> Unit, onSend: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Row(
+        Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 6.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
         Row(
-            Modifier.align(Alignment.BottomCenter).fillMaxWidth().navigationBarsPadding()
-                .padding(horizontal = 8.dp, vertical = 24.dp),
-            horizontalArrangement = Arrangement.SpaceEvenly,
+            Modifier.weight(1f).height(50.dp).background(scheme.surface, RoundedCornerShape(26.dp)).padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            CallButton(if (micOn) Icons.Default.Mic else Icons.Default.MicOff, if (micOn) "Mute" else "Unmute", active = !micOn) {
-                rtc?.setMic(!micOn)
+            Box(Modifier.size(42.dp).tactile(onClick = onCancel, shape = CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Delete, contentDescription = "Cancel recording", tint = Danger)
             }
-            if (video) {
-                CallButton(if (cameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff, if (cameraOn) "Camera off" else "Camera on", active = !cameraOn) {
-                    rtc?.setCamera(!cameraOn)
+            Box(Modifier.size(10.dp).background(Danger, CircleShape))
+            Spacer(Modifier.width(8.dp))
+            Text(formatDuration(elapsedMs / 1000), style = MaterialTheme.typography.titleMedium, color = scheme.onSurface)
+            Spacer(Modifier.width(12.dp))
+            Text("Recording… tap ➤ to send", style = MaterialTheme.typography.labelMedium, color = scheme.onSurfaceVariant, maxLines = 1)
+        }
+        Spacer(Modifier.width(6.dp))
+        Box(
+            Modifier.size(50.dp).tactile(onClick = onSend, shape = CircleShape).background(VioletGradient, CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = "Send voice note", tint = Color.White) }
+    }
+}
+
+@Composable
+private fun PhotoConfirmDialog(photo: Any, onDismiss: () -> Unit, onSend: () -> Unit) {
+    val context = LocalContext.current
+    val preview by androidx.compose.runtime.produceState<Bitmap?>(initialValue = photo as? Bitmap, photo) {
+        if (photo is Uri) value = com.example.live.ChatImages.fromUri(context, photo)?.let { com.example.live.ChatImages.decode(it.bytes) }
+    }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Column(Modifier.fillMaxSize().background(Color.Black)) {
+            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).tactile(onClick = onDismiss, shape = CircleShape), contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
                 }
-                CallButton(Icons.Default.Cameraswitch, "Flip", active = false) { rtc?.switchCamera() }
-            } else {
-                CallButton(if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk, if (speakerOn) "Speaker" else "Earpiece", active = speakerOn) {
-                    rtc?.setSpeaker(!speakerOn)
-                }
+                Text("Send photo", color = Color.White, style = MaterialTheme.typography.titleMedium)
             }
-            if (state.kind == "random") CallButton(Icons.Default.SkipNext, "Next", active = false, onClick = onNext)
-            CallButton(Icons.Default.Flag, "Report", active = false, onClick = onReport)
-            Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                FilledIconButton(
-                    onClick = onEnd,
-                    modifier = Modifier.size(64.dp),
-                    colors = IconButtonDefaults.filledIconButtonColors(containerColor = Color(0xFFE5484D), contentColor = Color.White)
-                ) { Icon(Icons.Default.CallEnd, contentDescription = "End call") }
-                Text("End", color = Color.White, style = MaterialTheme.typography.labelSmall)
+            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
+                val p = preview
+                if (p != null) Image(p.asImageBitmap(), contentDescription = "Photo preview", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                else CircularProgressIndicator(color = Color.White)
+            }
+            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                OuchButton(onClick = onDismiss, style = OuchButtonStyle.SECONDARY, modifier = Modifier.weight(1f)) { Text("Cancel") }
+                OuchButton(onClick = onSend, enabled = preview != null, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                    Text("Send")
+                }
             }
         }
     }
 }
 
 @Composable
-private fun CallButton(icon: ImageVector, label: String, active: Boolean, onClick: () -> Unit) {
-    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-        FilledIconButton(
-            onClick = onClick,
-            modifier = Modifier.size(48.dp).clip(CircleShape),
-            colors = IconButtonDefaults.filledIconButtonColors(
-                containerColor = if (active) Color.White else Color.White.copy(alpha = 0.18f),
-                contentColor = if (active) Color.Black else Color.White
+private fun FullScreenImage(bitmap: Bitmap, onDismiss: () -> Unit) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offsetX by remember { mutableFloatStateOf(0f) }
+    var offsetY by remember { mutableFloatStateOf(0f) }
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            Image(
+                bitmap.asImageBitmap(),
+                contentDescription = "Photo",
+                contentScale = ContentScale.Fit,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .pointerInput(Unit) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            scale = (scale * zoom).coerceIn(1f, 5f)
+                            if (scale == 1f) { offsetX = 0f; offsetY = 0f } else { offsetX += pan.x; offsetY += pan.y }
+                        }
+                    }
+                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY)
             )
-        ) { Icon(icon, contentDescription = label) }
-        Text(label, color = Color.White, style = MaterialTheme.typography.labelSmall)
+            Box(
+                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp).size(44.dp)
+                    .tactile(onClick = onDismiss, shape = CircleShape).background(Color.Black.copy(alpha = 0.4f), CircleShape),
+                contentAlignment = Alignment.Center
+            ) { Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White) }
+        }
     }
 }
 
 @Composable
-private fun ReportDialog(onDismiss: () -> Unit, onReport: (String) -> Unit) {
+fun ReportDialog(onDismiss: () -> Unit, onReport: (String) -> Unit) {
     var reason by rememberSaveable { mutableStateOf(REPORT_REASONS.first()) }
     AlertDialog(
         onDismissRequest = onDismiss,

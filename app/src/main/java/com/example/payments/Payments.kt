@@ -26,6 +26,31 @@ object PaymentBridge {
     }
 }
 
+object CheckoutErrors {
+    /**
+     * Razorpay's onPaymentError hands back a JSON string like
+     * {"error":{"code":"BAD_REQUEST_ERROR","description":"Payment failed","reason":"..."}}.
+     * Returns the part worth showing, or null if there is nothing useful in it.
+     */
+    fun describe(response: String?): String? {
+        if (response.isNullOrBlank()) return null
+        val err = try {
+            JSONObject(response).optJSONObject("error")
+        } catch (e: Exception) {
+            return response.take(200).takeIf { !it.trimStart().startsWith("{") }
+        } ?: return null
+        val description = err.optString("description").takeIf { it.isNotBlank() && it != "undefined" && it != "null" }
+        val reason = err.optString("reason").takeIf { it.isNotBlank() && it != "undefined" && it != "null" }
+            ?.replace('_', ' ')
+        return when {
+            description != null && reason != null && !description.contains(reason, ignoreCase = true) -> "$description ($reason)"
+            description != null -> description
+            reason != null -> reason.replaceFirstChar { it.uppercase() }
+            else -> null
+        }
+    }
+}
+
 object RazorpayCheckout {
     fun preload(activity: Activity) {
         runCatching { Checkout.preload(activity.applicationContext) }
