@@ -4,7 +4,22 @@ import android.Manifest
 import android.content.pm.PackageManager
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import com.example.ui.components.OuchButton
+import com.example.ui.components.OuchButtonStyle
+import com.example.ui.components.SelectChip
+import com.example.ui.components.tactile
+import com.example.ui.theme.Violet300
+import com.example.ui.theme.VioletGradient
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -24,16 +39,10 @@ import androidx.compose.material.icons.automirrored.filled.Chat
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Call
 import androidx.compose.material.icons.filled.Videocam
-import androidx.compose.material3.AssistChip
-import androidx.compose.material3.Button
-import androidx.compose.material3.Card
-import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -124,12 +133,18 @@ fun LiveHomeScreen(
             TopAppBar(
                 title = { Text("Live") },
                 actions = {
-                    AssistChip(
-                        onClick = onOpenWallet,
-                        label = { Text(balancePaise?.let { Money.format(it) } ?: "Wallet") },
-                        leadingIcon = { Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, Modifier.size(18.dp)) },
-                        modifier = Modifier.padding(end = 8.dp)
-                    )
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        modifier = Modifier
+                            .padding(end = 12.dp)
+                            .tactile(onClick = onOpenWallet, shape = RoundedCornerShape(50))
+                            .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.6f), RoundedCornerShape(50))
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        Icon(Icons.Default.AccountBalanceWallet, contentDescription = null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary)
+                        Text(balancePaise?.let { Money.format(it) } ?: "Wallet", style = MaterialTheme.typography.labelLarge, color = MaterialTheme.colorScheme.primary)
+                    }
                 }
             )
         }
@@ -166,19 +181,24 @@ fun LiveHomeScreen(
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Identity.entries.forEach { id ->
                         val selected = id in wants
-                        FilterChip(
+                        SelectChip(
                             selected = selected,
                             onClick = { wants = if (selected) wants - id else wants + id },
-                            label = {
-                                Column(Modifier.padding(vertical = 6.dp)) {
-                                    Text(id.label, style = MaterialTheme.typography.labelLarge)
-                                    Text(id.meaning, style = MaterialTheme.typography.labelSmall)
-                                }
-                            },
+                            label = id.label,
+                            sublabel = id.meaning,
                             modifier = Modifier.weight(1f)
                         )
                     }
                 }
+                Text(
+                    when (wants.size) {
+                        0 -> "Pick at least one."
+                        Identity.entries.size -> "Everyone selected. Tap to narrow it down."
+                        else -> "Meeting: " + wants.sortedBy { it.ordinal }.joinToString(" + ") { it.label }
+                    },
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (wants.isEmpty()) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
                 Text(
                     "You're ${myIdentity?.label ?: "?"} (${myIdentity?.meaning ?: "not set"}) in ${Countries.flag(account.country)} ${Countries.name(account.country)}. " +
                         "You'll only meet people whose own choice includes you too.",
@@ -186,14 +206,13 @@ fun LiveHomeScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Button(
+                OuchButton(
                     onClick = { withPermissions("search") },
-                    enabled = wants.isNotEmpty(),
+                    enabled = wants.isNotEmpty() && socketState == SocketState.CONNECTED,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 ) {
                     Icon(iconFor(mode), contentDescription = null)
-                    Spacer(Modifier.width(8.dp))
-                    Text("Start ${mode.label}")
+                    Text("Start ${mode.label}", fontWeight = FontWeight.SemiBold)
                 }
                 Text(
                     (rate?.let { "${Money.perMinute(it)} · " } ?: "") + "Charged only while you're both connected. Never while searching or ringing.",
@@ -209,7 +228,7 @@ fun LiveHomeScreen(
                     HorizontalDivider(Modifier.weight(1f))
                 }
 
-                OutlinedCard(Modifier.fillMaxWidth()) {
+                OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
                     Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text(
                             "Share a code with someone you know. When you both enter it, you're connected privately, 1-on-1. Filters don't apply.",
@@ -225,9 +244,9 @@ fun LiveHomeScreen(
                                 keyboardActions = KeyboardActions(onGo = { if (code.length >= 4) withPermissions("join") }),
                                 modifier = Modifier.weight(1f)
                             )
-                            Button(onClick = { withPermissions("join") }, enabled = code.length >= 4) { Text("Join") }
+                            OuchButton(onClick = { withPermissions("join") }, enabled = code.length >= 4) { Text("Join") }
                         }
-                        OutlinedButton(onClick = { withPermissions("create") }, modifier = Modifier.fillMaxWidth()) {
+                        OuchButton(onClick = { withPermissions("create") }, style = OuchButtonStyle.SECONDARY, modifier = Modifier.fillMaxWidth()) {
                             Text("Create a new code")
                         }
                     }
@@ -246,29 +265,31 @@ fun iconFor(mode: LiveMode): ImageVector = when (mode) {
 
 @Composable
 private fun ModeCard(mode: LiveMode, selected: Boolean, rate: Long?, onClick: () -> Unit, modifier: Modifier = Modifier) {
-    Card(
-        onClick = onClick,
-        modifier = modifier,
-        colors = CardDefaults.cardColors(
-            containerColor = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant
-        ),
-        border = if (selected) BorderStroke(2.dp, MaterialTheme.colorScheme.primary) else null
+    val shape = RoundedCornerShape(18.dp)
+    val scheme = MaterialTheme.colorScheme
+    val fg = if (selected) Color.White else scheme.onSurfaceVariant
+    Column(
+        modifier
+            .shadow(if (selected) 12.dp else 0.dp, shape, ambientColor = scheme.primary, spotColor = scheme.primary)
+            .tactile(onClick = onClick, shape = shape, role = Role.RadioButton)
+            .background(if (selected) VioletGradient else SolidColor(scheme.onSurface.copy(alpha = 0.04f)), shape)
+            .border(if (selected) 2.dp else 1.dp, if (selected) Violet300 else scheme.outline.copy(alpha = 0.7f), shape)
+            .semantics { this.selected = selected }
+            .padding(vertical = 14.dp, horizontal = 8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(4.dp)
     ) {
-        Column(
-            Modifier.fillMaxWidth().padding(vertical = 14.dp, horizontal = 8.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-            Icon(iconFor(mode), contentDescription = null)
-            Text(
-                when (mode) {
-                    LiveMode.CHAT -> "Chat"
-                    LiveMode.AUDIO -> "Audio"
-                    LiveMode.VIDEO -> "Video"
-                },
-                style = MaterialTheme.typography.labelLarge
-            )
-            rate?.let { Text(Money.perMinute(it), style = MaterialTheme.typography.labelSmall) }
-        }
+        Icon(iconFor(mode), contentDescription = null, tint = fg)
+        Text(
+            when (mode) {
+                LiveMode.CHAT -> "Chat"
+                LiveMode.AUDIO -> "Audio"
+                LiveMode.VIDEO -> "Video"
+            },
+            style = MaterialTheme.typography.labelLarge,
+            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+            color = fg
+        )
+        rate?.let { Text(Money.perMinute(it), style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.85f)) }
     }
 }

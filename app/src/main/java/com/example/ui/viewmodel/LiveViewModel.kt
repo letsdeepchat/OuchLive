@@ -1,24 +1,35 @@
 package com.example.ui.viewmodel
 
 import android.app.Application
+import android.graphics.Bitmap
+import android.net.Uri
 import android.telephony.TelephonyManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.example.data.CallRecord
 import com.example.data.LiveAccount
+import com.example.live.ChatImages
 import com.example.live.Countries
+import com.example.live.Delivery
 import com.example.live.Identity
 import com.example.live.LiveApiException
 import com.example.live.LiveMessage
 import com.example.live.LiveMode
 import com.example.live.LiveServices
 import com.example.live.LiveSocket
+import com.example.live.MediaCache
+import com.example.live.MessageKind
 import com.example.live.Peer
+import com.example.live.PreparedImage
 import com.example.live.Protocol
 import com.example.live.RtcSession
 import com.example.live.ServerConfig
 import com.example.live.ServerEvent
 import com.example.live.SocketState
+import com.example.live.VoicePlayer
+import com.example.live.VoiceRecorder
+import com.example.live.callEndReasonText
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -29,8 +40,24 @@ import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.util.UUID
+
+/** Where a call is, from this phone's point of view. */
+enum class CallPhase { OUTGOING, INCOMING, CONNECTING, ACTIVE, RECONNECTING }
+
+data class CallUi(
+    /** AUDIO or VIDEO. */
+    val mode: LiveMode,
+    val phase: CallPhase,
+    /** When media first connected; the call timer counts from here. */
+    val connectedAt: Long? = null,
+    /** A random/room-code audio or video session: hanging up ends the whole session. */
+    val wholeSession: Boolean = false,
+    val ratePaisePerMinute: Long = 0
+)
 
 sealed interface LiveState {
     data object Idle : LiveState
@@ -58,8 +85,19 @@ sealed interface LiveState {
         val secondsLeft: Long? = null,
         val lowBalance: Boolean = false,
         val messages: List<LiveMessage> = emptyList(),
-        val peerTypingAt: Long = 0
-    ) : LiveState
+        /** "typing" or "recording" while the partner is doing it. */
+        val peerActivity: String? = null,
+        val peerActivityAt: Long = 0,
+        val call: CallUi? = null,
+        /** False when the person minimised an ongoing call to look at the chat. */
+        val callScreenOpen: Boolean = true,
+        /** What a minute costs right now (chat rate, or the call rate while a call is connected). */
+        val billedMode: LiveMode = mode,
+        val ratesPaise: Map<LiveMode, Long> = emptyMap(),
+        val balanceAtStart: Long? = null
+    ) : LiveState {
+        val peerTypingAt: Long get() = if (peerActivity == "typing") peerActivityAt else 0
+    }
 
     data class Ended(
         val mode: LiveMode,
@@ -74,7 +112,7 @@ sealed interface LiveState {
 
 /**
  * Owns the live connection and the current 1-on-1 session. One instance per activity.
- * The server is the source of truth for matching and billing; this class only reflects it.
+ * The server is the source of truth for matching, calls and billing; this class only reflects it.
  */
 class LiveViewModel(application: Application) : AndroidViewModel(application) {
 
@@ -117,9 +155,21 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     private val _busy = MutableStateFlow(false)
     val busy: StateFlow<Boolean> = _busy.asStateFlow()
 
+    /** Elapsed milliseconds of the voice note being recorded, or null when not recording. */
+    private val _recordingMs = MutableStateFlow<Long?>(null)
+    val recordingMs: StateFlow<Long?> = _recordingMs.asStateFlow()
+
+    val media = MediaCache(application, api, viewModelScope)
+    val player = VoicePlayer(viewModelScope)
+    private val recorder = VoiceRecorder(application)
+    private var recordingTicker: Job? = null
+
     private var lastWants: Set<Identity> = Identity.entries.toSet()
     private var pendingAction: (() -> Unit)? = null
     private var connectWatchdog: Job? = null
+    private var chatVisible = false
+    /** ICE servers for the call being set up in a chat (sent with the ring). */
+    private var callIce: List<com.example.live.IceServerConfig> = emptyList()
 
     init {
         viewModelScope.launch { socket.events.collect(::onEvent) }
@@ -237,7 +287,8 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             account.value?.token?.let(socket::start)
             connectWatchdog?.cancel()
             connectWatchdog = viewModelScope.launch {
-                delay(12_000)
+                // A free-tier server can take most of a minute to wake up.
+                delay(60_000)
                 if (pendingAction != null) {
                     pendingAction = null
                     if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode) _state.value = LiveState.Idle
@@ -281,7 +332,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     /** Ends the current session (or stops waiting). */
     fun leave() {
         when (_state.value) {
-            is LiveState.InSession -> socket.send(Protocol.leave())
+            is LiveState.InSession -> if (!socket.send(Protocol.leave())) onConnectionLost()
             is LiveState.Searching, is LiveState.WaitingForCode -> cancelSearch()
             else -> Unit
         }
@@ -310,7 +361,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         if (_state.value is LiveState.InSession) socket.send(Protocol.report(reason))
     }
 
-    // ---- in-session ----------------------------------------------------
+    // ---- chat ----------------------------------------------------------
 
     fun sendChat(raw: String) {
         val s = _state.value as? LiveState.InSession ?: return
@@ -321,7 +372,8 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             _message.value = "Not connected. Your message wasn't sent."
             return
         }
-        val pending = LiveMessage(id = clientId, fromMe = true, text = text, sentAt = System.currentTimeMillis(), pending = true, clientId = clientId)
+        lastTypingSent = 0
+        val pending = LiveMessage(id = clientId, fromMe = true, text = text, sentAt = System.currentTimeMillis(), clientId = clientId, delivery = Delivery.SENDING)
         _state.value = s.copy(messages = s.messages + pending)
     }
 
@@ -330,7 +382,214 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         val now = System.currentTimeMillis()
         if (_state.value is LiveState.InSession && now - lastTypingSent > 2_000) {
             lastTypingSent = now
-            socket.send(Protocol.typing())
+            socket.send(Protocol.typing("typing"))
+        }
+    }
+
+    /** The chat is on screen (true) or hidden behind the call screen / app in background (false). */
+    fun setChatVisible(visible: Boolean) {
+        chatVisible = visible
+        if (visible) sendReadReceipts()
+    }
+
+    private val readSent = mutableSetOf<String>()
+
+    private fun sendReadReceipts() {
+        val s = _state.value as? LiveState.InSession ?: return
+        val unread = s.messages.filter { !it.fromMe && !it.system && it.id !in readSent }.map { it.id }
+        if (unread.isEmpty()) return
+        if (socket.send(Protocol.receipt("read", unread.takeLast(100)))) readSent.addAll(unread)
+    }
+
+    fun sendImage(uri: Uri) {
+        viewModelScope.launch {
+            val img = ChatImages.fromUri(getApplication(), uri)
+            if (img == null) _message.value = "Couldn't open that photo." else sendPrepared(img)
+        }
+    }
+
+    fun sendImage(bitmap: Bitmap) {
+        viewModelScope.launch {
+            val img = withContext(Dispatchers.Default) { ChatImages.fromBitmap(bitmap) }
+            sendPrepared(img)
+        }
+    }
+
+    private suspend fun sendPrepared(img: PreparedImage) {
+        val s = _state.value as? LiveState.InSession ?: return
+        val token = account.value?.token ?: return
+        val clientId = UUID.randomUUID().toString()
+        media.putImage(clientId, img.bytes)
+        val pending = LiveMessage(
+            id = clientId, fromMe = true, text = "", sentAt = System.currentTimeMillis(), clientId = clientId,
+            kind = MessageKind.IMAGE, width = img.width, height = img.height, localPath = clientId, delivery = Delivery.SENDING
+        )
+        _state.value = s.copy(messages = s.messages + pending)
+        api.uploadMedia(token, MessageKind.IMAGE, "image/jpeg", img.bytes)
+            .onSuccess { mediaId ->
+                media.putImage(mediaId, img.bytes)
+                if (!socket.send(Protocol.chatImage(mediaId, img.width, img.height, clientId))) markFailed(clientId)
+            }
+            .onFailure {
+                markFailed(clientId)
+                _message.value = it.message
+            }
+    }
+
+    fun startRecording(): Boolean {
+        if (_state.value !is LiveState.InSession) return false
+        if (!recorder.start()) {
+            _message.value = "Couldn't use the microphone."
+            return false
+        }
+        socket.send(Protocol.typing("recording"))
+        _recordingMs.value = 0
+        recordingTicker?.cancel()
+        recordingTicker = viewModelScope.launch {
+            while (isActive && recorder.isRecording) {
+                _recordingMs.value = recorder.elapsedMs()
+                if (recorder.elapsedMs() >= VoiceRecorder.MAX_MS) {
+                    stopRecordingAndSend()
+                    break
+                }
+                delay(200)
+            }
+        }
+        return true
+    }
+
+    fun cancelRecording() {
+        recordingTicker?.cancel()
+        recorder.cancel()
+        _recordingMs.value = null
+        socket.send(Protocol.typing("idle"))
+    }
+
+    fun stopRecordingAndSend() {
+        recordingTicker?.cancel()
+        _recordingMs.value = null
+        socket.send(Protocol.typing("idle"))
+        val (file, duration) = recorder.stop() ?: run {
+            _message.value = "Hold on a little longer to record a voice note."
+            return
+        }
+        val s = _state.value as? LiveState.InSession ?: return
+        val token = account.value?.token ?: return
+        val clientId = UUID.randomUUID().toString()
+        media.putVoice(clientId, file)
+        val pending = LiveMessage(
+            id = clientId, fromMe = true, text = "", sentAt = System.currentTimeMillis(), clientId = clientId,
+            kind = MessageKind.VOICE, durationMs = duration, localPath = clientId, delivery = Delivery.SENDING
+        )
+        _state.value = s.copy(messages = s.messages + pending)
+        viewModelScope.launch {
+            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
+            api.uploadMedia(token, MessageKind.VOICE, "audio/mp4", bytes)
+                .onSuccess { mediaId ->
+                    media.putVoice(mediaId, file)
+                    if (!socket.send(Protocol.chatVoice(mediaId, duration, clientId))) markFailed(clientId)
+                }
+                .onFailure {
+                    markFailed(clientId)
+                    _message.value = it.message
+                }
+            withContext(Dispatchers.IO) { file.delete() }
+        }
+    }
+
+    /** Fetches a photo or voice note the first time a bubble shows it. */
+    fun loadMedia(message: LiveMessage) {
+        val id = message.mediaId ?: return
+        val token = account.value?.token ?: return
+        media.ensure(token, id, message.kind)
+    }
+
+    fun playVoice(message: LiveMessage) {
+        val key = message.mediaId ?: message.localPath ?: return
+        val file = media.voiceFile(key) ?: media.voiceFile(message.localPath ?: "") ?: run {
+            loadMedia(message)
+            return
+        }
+        player.toggle(key, file)
+    }
+
+    private fun markFailed(clientId: String) = _state.update { s ->
+        if (s !is LiveState.InSession) return@update s
+        s.copy(messages = s.messages.map { if (it.clientId == clientId && it.fromMe && it.delivery == Delivery.SENDING) it.copy(delivery = Delivery.FAILED) else it })
+    }
+
+    // ---- calls ---------------------------------------------------------
+
+    /** Starts an audio or video call with the person I'm chatting with. */
+    fun startCall(callMode: LiveMode) {
+        val s = _state.value as? LiveState.InSession ?: return
+        if (s.call != null) return
+        if (!socket.send(Protocol.callStart(callMode))) {
+            _message.value = "Not connected."
+            return
+        }
+        _state.value = s.copy(call = CallUi(callMode, CallPhase.OUTGOING, ratePaisePerMinute = s.ratesPaise[callMode] ?: 0), callScreenOpen = true)
+    }
+
+    fun acceptCall() {
+        val s = _state.value as? LiveState.InSession ?: return
+        val call = s.call ?: return
+        if (call.phase != CallPhase.INCOMING) return
+        socket.send(Protocol.callAccept())
+        _state.value = s.copy(call = call.copy(phase = CallPhase.CONNECTING), callScreenOpen = true)
+    }
+
+    fun declineCall() {
+        socket.send(Protocol.callDecline())
+    }
+
+    /** Hangs up. In a random audio/video session that ends the session; in a chat it returns to the chat. */
+    fun endCall() {
+        val s = _state.value as? LiveState.InSession ?: return
+        val call = s.call ?: return
+        if (call.phase == CallPhase.INCOMING) socket.send(Protocol.callDecline())
+        else if (call.phase == CallPhase.OUTGOING) socket.send(Protocol.callDecline())
+        else if (!socket.send(Protocol.callEnd())) onConnectionLost()
+    }
+
+    /** Camera on/off. In an audio call, turning it on makes it a video call (and the video rate applies). */
+    fun toggleVideo() {
+        val s = _state.value as? LiveState.InSession ?: return
+        val call = s.call ?: return
+        val rtc = _rtc.value ?: return
+        if (call.phase != CallPhase.ACTIVE && call.phase != CallPhase.RECONNECTING) return
+        if (call.mode == LiveMode.AUDIO) {
+            // Audio -> video: the video rate applies from now on.
+            if (!socket.send(Protocol.callSwitch(LiveMode.VIDEO))) return
+            rtc.setVideo(true)
+            rtc.setSpeaker(true)
+        } else {
+            // Video -> audio: both cameras go off and the lower audio rate applies.
+            if (!socket.send(Protocol.callSwitch(LiveMode.AUDIO))) return
+            rtc.setVideo(false)
+        }
+    }
+
+    fun openCallScreen(open: Boolean) {
+        _state.update { s -> if (s is LiveState.InSession) s.copy(callScreenOpen = open) else s }
+        setChatVisible(!open)
+    }
+
+    private fun startRtc(callMode: LiveMode, initiator: Boolean, iceServers: List<com.example.live.IceServerConfig>): Boolean {
+        closeRtc()
+        return try {
+            _rtc.value = RtcSession(
+                context = getApplication(),
+                video = callMode == LiveMode.VIDEO,
+                initiator = initiator,
+                iceServers = iceServers,
+                sendSignal = { data -> socket.send(Protocol.signal(data)) },
+                onMediaConnected = { connected -> socket.send(Protocol.media(connected)) }
+            )
+            true
+        } catch (t: Throwable) {
+            _message.value = "Couldn't start the call on this phone."
+            false
         }
     }
 
@@ -348,13 +607,18 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             }
             is ServerEvent.CodeWaiting -> _state.value = LiveState.WaitingForCode(e.mode, e.code)
             is ServerEvent.Matched -> onMatched(e)
-            is ServerEvent.Chat -> _state.update { s ->
+            is ServerEvent.Chat -> onChat(e.message)
+            is ServerEvent.Typing -> _state.update { s ->
                 if (s !is LiveState.InSession) return@update s
-                val withoutPending = if (e.message.fromMe) s.messages.filterNot { it.pending && it.clientId == e.message.clientId } else s.messages
-                s.copy(messages = withoutPending + e.message, peerTypingAt = if (e.message.fromMe) s.peerTypingAt else 0)
+                if (e.activity == "idle") s.copy(peerActivity = null) else s.copy(peerActivity = e.activity, peerActivityAt = System.currentTimeMillis())
             }
-            ServerEvent.Typing -> _state.update { s ->
-                if (s is LiveState.InSession) s.copy(peerTypingAt = System.currentTimeMillis()) else s
+            is ServerEvent.Receipt -> _state.update { s ->
+                if (s !is LiveState.InSession) return@update s
+                val newer = if (e.status == "read") Delivery.READ else Delivery.DELIVERED
+                val ids = e.ids.toSet()
+                s.copy(messages = s.messages.map { m ->
+                    if (m.fromMe && m.id in ids && m.delivery.ordinal < newer.ordinal && m.delivery != Delivery.FAILED) m.copy(delivery = newer) else m
+                })
             }
             is ServerEvent.Signal -> _rtc.value?.onSignal(e.data)
             is ServerEvent.Billing -> {
@@ -364,7 +628,9 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                     s.copy(
                         billing = e.live,
                         connectedAt = s.connectedAt ?: if (e.live) System.currentTimeMillis() else null,
-                        secondsLeft = e.secondsLeft ?: s.secondsLeft
+                        secondsLeft = e.secondsLeft ?: s.secondsLeft,
+                        billedMode = e.billedMode ?: s.billedMode,
+                        ratePaisePerMinute = e.ratePaisePerMinute ?: s.ratePaisePerMinute
                     )
                 }
             }
@@ -372,43 +638,118 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                 if (s is LiveState.InSession) s.copy(lowBalance = true, secondsLeft = e.secondsLeft) else s
             }
             is ServerEvent.SessionEnded -> onEnded(e.reason, e.durationMs, e.balancePaise)
+            is ServerEvent.CallRinging -> {
+                callIce = e.iceServers
+                _state.update { s ->
+                    if (s !is LiveState.InSession) return@update s
+                    s.copy(call = CallUi(e.callMode, CallPhase.OUTGOING, ratePaisePerMinute = e.ratePaisePerMinute), callScreenOpen = true)
+                }
+            }
+            is ServerEvent.CallIncoming -> {
+                callIce = e.iceServers
+                setChatVisible(false)
+                _state.update { s ->
+                    if (s !is LiveState.InSession) return@update s
+                    s.copy(call = CallUi(e.callMode, CallPhase.INCOMING, ratePaisePerMinute = e.ratePaisePerMinute), callScreenOpen = true)
+                }
+            }
+            is ServerEvent.CallAccepted -> {
+                val s = _state.value as? LiveState.InSession ?: return
+                if (startRtc(e.callMode, e.initiator, callIce)) {
+                    _state.value = s.copy(call = (s.call ?: CallUi(e.callMode, CallPhase.CONNECTING)).copy(mode = e.callMode, phase = CallPhase.CONNECTING))
+                } else {
+                    socket.send(Protocol.callEnd())
+                }
+            }
+            is ServerEvent.CallState -> _state.update { s ->
+                if (s !is LiveState.InSession || s.call == null) return@update s
+                val c = s.call
+                when (e.state) {
+                    "active" -> s.copy(call = c.copy(mode = e.callMode, phase = CallPhase.ACTIVE, connectedAt = c.connectedAt ?: System.currentTimeMillis()))
+                    "reconnecting" -> s.copy(call = c.copy(phase = CallPhase.RECONNECTING))
+                    else -> s
+                }
+            }
+            is ServerEvent.CallModeChanged -> {
+                val s = _state.value as? LiveState.InSession ?: return
+                val c = s.call ?: return
+                if (!e.byMe) {
+                    if (e.callMode == LiveMode.VIDEO) _message.value = "${s.peer.nickname} turned on video. Tap the camera to show yours."
+                    else _rtc.value?.setVideo(false)
+                }
+                _state.value = s.copy(call = c.copy(mode = e.callMode, ratePaisePerMinute = e.ratePaisePerMinute))
+            }
+            is ServerEvent.CallEnded -> onCallEnded(e)
             is ServerEvent.Error -> onError(e)
+        }
+    }
+
+    private fun onChat(msg: LiveMessage) {
+        val s = _state.value as? LiveState.InSession ?: return
+        val messages = if (msg.fromMe) {
+            val local = s.messages.firstOrNull { it.fromMe && it.clientId != null && it.clientId == msg.clientId }
+            val echoed = msg.copy(localPath = local?.localPath, delivery = Delivery.SENT)
+            if (local != null) s.messages.map { if (it === local) echoed else it } else s.messages + echoed
+        } else {
+            s.messages + msg
+        }
+        _state.value = s.copy(messages = messages, peerActivity = if (msg.fromMe) s.peerActivity else null)
+        if (!msg.fromMe) {
+            if (msg.mediaId != null) loadMedia(msg)
+            if (chatVisible) sendReadReceipts() else socket.send(Protocol.receipt("delivered", listOf(msg.id)))
         }
     }
 
     private fun onMatched(e: ServerEvent.Matched) {
         closeRtc()
+        media.clear()
+        readSent.clear()
+        player.release()
+        val call = if (e.mode != LiveMode.CHAT) CallUi(e.mode, CallPhase.CONNECTING, wholeSession = true, ratePaisePerMinute = e.ratePaisePerMinute) else null
         _state.value = LiveState.InSession(
             sessionId = e.sessionId,
             mode = e.mode,
             kind = e.kind,
             peer = e.peer,
             ratePaisePerMinute = e.ratePaisePerMinute,
-            matchedAt = System.currentTimeMillis()
+            matchedAt = System.currentTimeMillis(),
+            call = call,
+            callScreenOpen = call != null,
+            billedMode = e.mode,
+            ratesPaise = e.ratesPaise.ifEmpty { _config.value?.ratesPaisePerMinute ?: emptyMap() },
+            balanceAtStart = _balance.value
         )
-        if (e.mode != LiveMode.CHAT) {
-            try {
-                _rtc.value = RtcSession(
-                    context = getApplication(),
-                    video = e.mode == LiveMode.VIDEO,
-                    initiator = e.initiator,
-                    iceServers = e.iceServers,
-                    sendSignal = { data -> socket.send(Protocol.signal(data)) },
-                    onMediaConnected = { connected -> socket.send(Protocol.media(connected)) }
-                )
-            } catch (t: Throwable) {
-                _message.value = "Couldn't start the call on this phone."
-                socket.send(Protocol.leave())
+        if (call != null && !startRtc(e.mode, e.initiator, e.iceServers)) socket.send(Protocol.leave())
+    }
+
+    private fun onCallEnded(e: ServerEvent.CallEnded) {
+        val s = _state.value as? LiveState.InSession ?: return
+        val call = s.call
+        closeRtc()
+        val label = when {
+            call == null -> callEndReasonText(e.reason)
+            call.connectedAt != null -> {
+                val secs = (System.currentTimeMillis() - call.connectedAt) / 1000
+                "${if (call.mode == LiveMode.VIDEO) "Video" else "Voice"} call · ${secs / 60}:${(secs % 60).toString().padStart(2, '0')}"
             }
+            e.reason == "no_answer" && call.phase == CallPhase.INCOMING -> "Missed ${if (call.mode == LiveMode.VIDEO) "video" else "voice"} call"
+            else -> callEndReasonText(e.reason)
         }
+        val note = LiveMessage(id = "sys-" + UUID.randomUUID(), fromMe = false, text = label, sentAt = System.currentTimeMillis(), system = true)
+        _state.value = s.copy(call = null, callScreenOpen = false, messages = s.messages + note)
+        setChatVisible(true)
     }
 
     private fun onEnded(reason: String, durationMs: Long, balancePaise: Long?) {
         val s = _state.value
         closeRtc()
+        cancelRecording()
+        player.release()
         balancePaise?.let { _balance.value = it }
         if (s is LiveState.InSession) {
-            val cost = (s.ratePaisePerMinute * durationMs + 59_999) / 60_000
+            val start = s.balanceAtStart
+            val cost = if (start != null && balancePaise != null) (start - balancePaise).coerceAtLeast(0)
+            else (s.ratePaisePerMinute * durationMs + 59_999) / 60_000
             viewModelScope.launch {
                 callDao.insert(
                     CallRecord(
@@ -425,6 +766,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                     )
                 )
             }
+            media.clear()
             _state.value = LiveState.Ended(s.mode, s.peer, reason, durationMs, balancePaise, lastWants.takeIf { s.kind == "random" })
             val again = searchAfterEnd
             searchAfterEnd = null
@@ -440,6 +782,12 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         // Errors that stop a search put the screen back where the person can act on them.
         if (e.code in setOf("insufficient_balance", "bad_filter", "bad_mode", "bad_code", "code_mode_mismatch", "code_unavailable", "already_in_session")) {
             if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode) _state.value = LiveState.Idle
+        }
+        // A call I tried to start was refused: drop the ringing screen.
+        if (e.code in setOf("insufficient_balance", "call_in_progress", "bad_call_mode")) {
+            _state.update { s ->
+                if (s is LiveState.InSession && s.call?.phase == CallPhase.OUTGOING && s.call.connectedAt == null) s.copy(call = null) else s
+            }
         }
         _message.value = e.message
     }
@@ -463,6 +811,8 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     override fun onCleared() {
         if (_state.value is LiveState.InSession) socket.send(Protocol.leave())
         closeRtc()
+        recorder.cancel()
+        player.release()
         socket.stop()
     }
 }

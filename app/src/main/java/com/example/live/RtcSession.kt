@@ -22,6 +22,7 @@ import org.webrtc.EglBase
 import org.webrtc.IceCandidate
 import org.webrtc.MediaConstraints
 import org.webrtc.MediaStream
+import org.webrtc.MediaStreamTrack
 import org.webrtc.PeerConnection
 import org.webrtc.PeerConnectionFactory
 import org.webrtc.RtpReceiver
@@ -67,7 +68,7 @@ enum class MediaState { CONNECTING, CONNECTED, RECONNECTING, FAILED }
  */
 class RtcSession(
     context: Context,
-    private val video: Boolean,
+    video: Boolean,
     private val initiator: Boolean,
     iceServers: List<IceServerConfig>,
     private val sendSignal: (JSONObject) -> Unit,
@@ -98,6 +99,9 @@ class RtcSession(
     private var capturer: CameraVideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
 
+    /** The video slot used when an audio call turns its camera on (no renegotiation needed). */
+    private var videoTransceiver: RtpTransceiver? = null
+
     private val pendingCandidates = mutableListOf<IceCandidate>()
     private var remoteDescriptionSet = false
     private var reportedConnected = false
@@ -124,35 +128,59 @@ class RtcSession(
         audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
         applySpeaker(_speakerOn.value)
         peer.addTrack(audioTrack, listOf("ouch"))
-        if (video) startCamera()
+        if (video) {
+            startCamera()?.let { peer.addTrack(it, listOf("ouch")) }
+        } else if (initiator) {
+            // Always negotiate a two-way video slot, so either side can turn the camera on later.
+            videoTransceiver = peer.addTransceiver(
+                MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO,
+                RtpTransceiver.RtpTransceiverInit(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+            )
+        }
         if (initiator) createOffer(iceRestart = false)
     }
 
     // ---- local media ---------------------------------------------------
 
-    private fun startCamera() {
+    /** Opens the front camera. Returns the track, or null if this phone has no usable camera. */
+    private fun startCamera(): VideoTrack? {
         val enumerator: CameraEnumerator =
             if (Camera2Enumerator.isSupported(appContext)) Camera2Enumerator(appContext) else Camera1Enumerator(true)
         val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) } ?: enumerator.deviceNames.firstOrNull()
         if (name == null) {
             _cameraOn.value = false
-            return
+            return null
         }
         val cap = enumerator.createCapturer(name, null) ?: run {
             _cameraOn.value = false
-            return
+            return null
         }
         val helper = SurfaceTextureHelper.create("ouch-camera", RtcEngine.eglBase.eglBaseContext)
         val source = factory.createVideoSource(false)
         cap.initialize(helper, appContext, source.capturerObserver)
         cap.startCapture(1280, 720, 30)
         val track = factory.createVideoTrack("ouch-video", source)
-        peer.addTrack(track, listOf("ouch"))
         capturer = cap
         textureHelper = helper
         videoSource = source
         videoTrack = track
         _localVideo.value = track
+        _cameraOn.value = true
+        return track
+    }
+
+    /**
+     * Turns video on or off during the call. In an audio call this opens the camera and puts
+     * it on the video slot negotiated at the start, so there is no renegotiation.
+     */
+    fun setVideo(on: Boolean) {
+        if (closed) return
+        if (on && videoTrack == null) {
+            val track = startCamera() ?: return
+            videoTransceiver?.sender?.setTrack(track, false)
+        } else {
+            setCamera(on)
+        }
     }
 
     fun setMic(on: Boolean) {
@@ -202,6 +230,7 @@ class RtcSession(
                 peer.setRemoteDescription(object : SdpAdapter("set remote offer") {
                     override fun onSetSuccess() {
                         onRemoteDescriptionSet()
+                        prepareVideoSlot()
                         createAnswer()
                     }
                 }, sdp)
@@ -222,6 +251,15 @@ class RtcSession(
         }
     }
 
+    /** On the answering side: make the offered video slot two-way, and put my camera on it if it's on. */
+    private fun prepareVideoSlot() {
+        val t = peer.transceivers.firstOrNull { it.mediaType == MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO } ?: return
+        if (t.direction != RtpTransceiver.RtpTransceiverDirection.SEND_RECV) t.setDirection(RtpTransceiver.RtpTransceiverDirection.SEND_RECV)
+        if (videoTransceiver == null) videoTransceiver = t
+        val track = videoTrack
+        if (track != null && t.sender.track() == null) t.sender.setTrack(track, false)
+    }
+
     private fun onRemoteDescriptionSet() {
         synchronized(pendingCandidates) {
             remoteDescriptionSet = true
@@ -232,7 +270,7 @@ class RtcSession(
 
     private fun constraints(iceRestart: Boolean) = MediaConstraints().apply {
         mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveAudio", "true"))
-        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", video.toString()))
+        mandatory.add(MediaConstraints.KeyValuePair("OfferToReceiveVideo", "true"))
         if (iceRestart) mandatory.add(MediaConstraints.KeyValuePair("IceRestart", "true"))
     }
 

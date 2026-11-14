@@ -4,7 +4,8 @@ import { WebSocketServer, type WebSocket } from "ws";
 import { ageOn, parseBirthDate } from "./age.ts";
 import type { Config } from "./config.ts";
 import { type Client, Hub, type HubOptions } from "./live.ts";
-import type { PaymentProvider } from "./payments.ts";
+import { allowedType, isMediaKind, looksLike, type MediaStore } from "./media.ts";
+import { GatewayError, type PaymentProvider } from "./payments.ts";
 import type { Store } from "./store.ts";
 import { ApiError, type User, isIdentity } from "./types.ts";
 
@@ -30,15 +31,30 @@ function publicUser(u: User, balancePaise: number) {
   };
 }
 
-async function readBody(req: IncomingMessage): Promise<string> {
+async function readRaw(req: IncomingMessage, limit: number): Promise<Buffer> {
+  const declared = Number(req.headers["content-length"] ?? 0);
+  if (declared > limit) throw new ApiError(413, "too_large", "That file is too large.");
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) throw new ApiError(413, "too_large", "Request body too large.");
+    if (size > limit) throw new ApiError(413, "too_large", "That file is too large.");
     chunks.push(chunk as Buffer);
   }
-  return Buffer.concat(chunks).toString("utf8");
+  return Buffer.concat(chunks);
+}
+
+async function readBody(req: IncomingMessage): Promise<string> {
+  return (await readRaw(req, MAX_BODY)).toString("utf8");
+}
+
+/** Turns a gateway refusal into a message the person (and whoever runs the server) can act on. */
+function paymentError(e: GatewayError): ApiError {
+  if (e.status === 401) {
+    return new ApiError(502, "gateway_auth", "Payments are misconfigured on the server: Razorpay rejected its API keys. Please try again later.");
+  }
+  if (e.status >= 500) return new ApiError(502, "gateway_unavailable", "The payment gateway is having trouble. Please try again in a minute.");
+  return new ApiError(502, "gateway_error", `The payment gateway refused this: ${e.description}`);
 }
 
 function parseJson(raw: string): Record<string, unknown> {
@@ -71,15 +87,23 @@ export function turnCredentials(secret: string, userId: string, ttlSeconds: numb
   return { username, credential };
 }
 
-export function createApp(store: Store, config: Config, provider: PaymentProvider | null, hubOptions: HubOptions = {}): App {
+export function createApp(
+  store: Store,
+  config: Config,
+  provider: PaymentProvider | null,
+  hubOptions: HubOptions = {},
+  media: MediaStore | null = null,
+): App {
   const iceServers = (userId: string): object[] => {
     const servers: object[] = [{ urls: config.stunUrls }];
     if (config.turnUrls.length && config.turnSecret) {
       servers.push({ urls: config.turnUrls, ...turnCredentials(config.turnSecret, userId, config.turnTtlSeconds) });
+    } else if (config.turnUrls.length && config.turnUsername && config.turnCredential) {
+      servers.push({ urls: config.turnUrls, username: config.turnUsername, credential: config.turnCredential });
     }
     return servers;
   };
-  const hub = new Hub(store, config, { iceServers, ...hubOptions });
+  const hub = new Hub(store, config, { iceServers, media, ...hubOptions });
   const registrations = new Map<string, number[]>();
 
   function clientIp(req: IncomingMessage): string {
@@ -176,7 +200,7 @@ export function createApp(store: Store, config: Config, provider: PaymentProvide
     if (method === "GET" && path === "/v1/wallet") {
       const u = authed(req);
       const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") ?? 50) || 50));
-      return send(res, 200, { balancePaise: store.balance(u.id), entries: store.ledger(u.id, limit) });
+      return send(res, 200, { balancePaise: store.balance(u.id), entries: store.ledger(u.id, limit), orders: store.listOrders(u.id, limit) });
     }
 
     if (method === "GET" && path === "/v1/rtc/ice-servers") {
@@ -192,7 +216,16 @@ export function createApp(store: Store, config: Config, provider: PaymentProvide
       if (!Number.isInteger(amount) || amount < config.topupMinPaise || amount > config.topupMaxPaise || amount % 100 !== 0) {
         throw new ApiError(400, "bad_amount", `Choose a whole-rupee amount between ₹${config.topupMinPaise / 100} and ₹${config.topupMaxPaise / 100}.`);
       }
-      const { orderId } = await provider.createOrder({ amountPaise: amount, receipt: randomUUID().slice(0, 32), userId: u.id });
+      let orderId: string;
+      try {
+        ({ orderId } = await provider.createOrder({ amountPaise: amount, receipt: randomUUID().slice(0, 32), userId: u.id }));
+      } catch (e) {
+        if (e instanceof GatewayError) {
+          console.error("payment order failed", e.status, e.gatewayCode, e.description);
+          throw paymentError(e);
+        }
+        throw e;
+      }
       store.createOrder({ orderId, userId: u.id, provider: provider.name, amountPaise: amount });
       return send(res, 201, { orderId, amountPaise: amount, currency: "INR", provider: provider.name, publicKey: provider.publicKey });
     }
@@ -208,7 +241,18 @@ export function createApp(store: Store, config: Config, provider: PaymentProvide
       if (!order || order.userId !== u.id) throw new ApiError(404, "no_order", "Payment order not found.");
       if (order.status === "paid") return send(res, 200, { status: "credited", balancePaise: store.balance(u.id) });
       if (!paymentId || !signature) throw new ApiError(400, "bad_payment", "Missing payment details.");
-      const result = await provider.verifyPayment({ orderId, paymentId, signature, amountPaise: order.amountPaise });
+      let result: "captured" | "pending" | "failed";
+      try {
+        result = await provider.verifyPayment({ orderId, paymentId, signature, amountPaise: order.amountPaise });
+      } catch (e) {
+        if (e instanceof GatewayError) {
+          // Can't ask the gateway right now. Not a failure: the webhook or a later check settles it.
+          console.error("payment lookup failed", e.status, e.gatewayCode, e.description);
+          return send(res, 202, { status: "pending", balancePaise: store.balance(u.id) });
+        }
+        throw e;
+      }
+      if (result === "failed") store.markOrderFailed(orderId);
       if (result === "captured") {
         store.creditVerifiedPayment(orderId, paymentId);
         return send(res, 200, { status: "credited", balancePaise: store.balance(u.id) });
@@ -241,6 +285,35 @@ export function createApp(store: Store, config: Config, provider: PaymentProvide
         store.markOrderFailed(event.orderId);
       }
       return send(res, 200, { ok: true });
+    }
+
+    if (method === "POST" && path === "/v1/media") {
+      const u = authed(req);
+      if (!media) throw new ApiError(503, "media_disabled", "Photos and voice notes aren't available on this server.");
+      const session = hub.sessionOf(u.id);
+      if (!session) throw new ApiError(409, "not_in_session", "You can only share photos and voice notes while connected to someone.");
+      const kind = url.searchParams.get("kind");
+      if (!isMediaKind(kind)) throw new ApiError(400, "bad_kind", "kind must be image or voice.");
+      const contentType = String(req.headers["content-type"] ?? "").split(";")[0]!.trim().toLowerCase();
+      if (!allowedType(kind, contentType)) throw new ApiError(415, "bad_type", kind === "image" ? "Send a JPEG, PNG or WebP photo." : "Unsupported voice note format.");
+      const limit = kind === "image" ? config.maxImageBytes : config.maxVoiceBytes;
+      const data = await readRaw(req, limit);
+      if (!looksLike(kind, data)) throw new ApiError(415, "bad_type", "That file doesn't look like a " + (kind === "image" ? "photo." : "voice note."));
+      const rec = media.save({ roomId: session.id, owner: u.id, members: session.members, kind, contentType, data });
+      return send(res, 201, { mediaId: rec.id, kind, contentType, sizeBytes: rec.sizeBytes });
+    }
+
+    const mediaMatch = /^\/v1\/media\/([0-9a-f-]{36})$/.exec(path);
+    if (method === "GET" && mediaMatch) {
+      const u = authed(req);
+      const rec = media?.get(mediaMatch[1]!);
+      // Only the two people in the session that shared it; anyone else gets a plain 404.
+      if (!rec || !rec.members.includes(u.id)) throw new ApiError(404, "not_found", "Not found.");
+      const data = media!.read(rec.id);
+      if (!data) throw new ApiError(404, "not_found", "Not found.");
+      res.writeHead(200, { "content-type": rec.contentType, "content-length": data.length, "cache-control": "private, max-age=600" });
+      res.end(data);
+      return;
     }
 
     throw new ApiError(404, "not_found", "Not found.");

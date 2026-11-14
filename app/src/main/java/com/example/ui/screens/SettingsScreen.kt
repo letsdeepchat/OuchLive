@@ -1,5 +1,7 @@
 package com.example.ui.screens
 
+import com.example.ui.components.OuchButton
+import com.example.ui.components.OuchButtonStyle
 import android.content.Intent
 import android.net.Uri
 import androidx.compose.foundation.layout.Arrangement
@@ -80,7 +82,7 @@ fun SettingsScreen(
                     supportingText = { nicknameError?.let { Text(it) } },
                     modifier = Modifier.fillMaxWidth()
                 )
-                OutlinedButton(onClick = { nicknameError = onSaveNickname(nickname) }) { Text("Save nickname") }
+                OuchButton(onClick = { nicknameError = onSaveNickname(nickname) }, style = OuchButtonStyle.SECONDARY) { Text("Save nickname") }
                 HorizontalDivider()
                 SwitchRow("Dark mode", profile.darkMode, onDarkMode)
                 SwitchRow("Block screenshots and screen recording", profile.blockScreenshots, onBlockScreenshots)
@@ -103,9 +105,9 @@ fun SettingsScreen(
                     }) { Text("Privacy policy") }
                 }
                 HorizontalDivider()
-                Button(
+                OuchButton(
                     onClick = { confirmDelete = true },
-                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    style = OuchButtonStyle.DANGER,
                     modifier = Modifier.fillMaxWidth()
                 ) { Text("Delete all my data") }
             }

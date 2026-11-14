@@ -114,12 +114,12 @@ fun Avatar(name: String, size: Dp, modifier: Modifier = Modifier) {
         modifier
             .size(size)
             .clip(CircleShape)
-            .background(MaterialTheme.colorScheme.primaryContainer),
+            .background(com.example.ui.theme.VioletGradient),
         contentAlignment = Alignment.Center
     ) {
         Text(
             name.trim().take(1).uppercase().ifEmpty { "?" },
-            color = MaterialTheme.colorScheme.onPrimaryContainer,
+            color = Color.White,
             fontWeight = FontWeight.SemiBold,
             fontSize = (size.value * 0.42f).sp
         )

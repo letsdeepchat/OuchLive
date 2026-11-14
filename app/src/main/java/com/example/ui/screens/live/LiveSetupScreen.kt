@@ -1,6 +1,5 @@
 package com.example.ui.screens.live
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,12 +12,10 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.ArrowDropDown
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -26,7 +23,6 @@ import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedCard
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -44,6 +40,10 @@ import com.example.live.Countries
 import com.example.live.Identity
 import com.example.live.Money
 import com.example.ui.components.AdaptiveContainer
+import com.example.ui.components.OuchButton
+import com.example.ui.components.SelectChip
+import com.example.ui.components.tactile
+import androidx.compose.ui.graphics.Color
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -78,25 +78,18 @@ fun LiveSetupScreen(
                 Text("I identify as", style = MaterialTheme.typography.titleMedium)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Identity.entries.forEach { option ->
-                        OutlinedCard(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .selectable(selected = identity == option, onClick = { identity = option }, role = Role.RadioButton)
-                        ) {
-                            Row(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                                RadioButton(selected = identity == option, onClick = null)
-                                Spacer(Modifier.width(12.dp))
-                                Column {
-                                    Text(option.label, style = MaterialTheme.typography.titleSmall)
-                                    Text(option.meaning, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                }
-                            }
-                        }
+                        SelectChip(
+                            selected = identity == option,
+                            onClick = { identity = option },
+                            label = option.label,
+                            sublabel = option.meaning,
+                            modifier = Modifier.fillMaxWidth()
+                        )
                     }
                 }
 
                 Text("Country", style = MaterialTheme.typography.titleMedium)
-                OutlinedCard(Modifier.fillMaxWidth().clickable { pickCountry = true }) {
+                OutlinedCard(Modifier.fillMaxWidth().tactile(onClick = { pickCountry = true })) {
                     Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
                         Text("${Countries.flag(country)}  ${Countries.name(country)}", modifier = Modifier.weight(1f))
                         Icon(Icons.Default.ArrowDropDown, contentDescription = "Change country")
@@ -115,12 +108,12 @@ fun LiveSetupScreen(
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
 
-                Button(
+                OuchButton(
                     onClick = { identity?.let { onCreate(it, country) } },
                     enabled = identity != null && !busy,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)
                 ) {
-                    if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp) else Text("Continue")
+                    if (busy) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp, color = Color.White) else Text("Continue")
                 }
             }
         }
@@ -152,7 +145,7 @@ fun CountryPicker(onPick: (String) -> Unit, onDismiss: () -> Unit) {
                         ListItem(
                             headlineContent = { Text(c.name) },
                             leadingContent = { Text(c.flag) },
-                            modifier = Modifier.clickable { onPick(c.code) }
+                            modifier = Modifier.tactile(onClick = { onPick(c.code) })
                         )
                     }
                 }

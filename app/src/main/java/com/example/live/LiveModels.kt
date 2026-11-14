@@ -29,15 +29,40 @@ enum class LiveMode(val wire: String, val label: String) {
 
 data class Peer(val nickname: String, val identity: Identity?, val country: String)
 
+enum class MessageKind(val wire: String) {
+    TEXT("text"),
+    IMAGE("image"),
+    VOICE("voice");
+
+    companion object {
+        fun fromWire(value: String?): MessageKind = entries.firstOrNull { it.wire == value } ?: TEXT
+    }
+}
+
+/** The ticks on my own messages: sending (clock), sent (one tick), delivered (two), read (two, violet). */
+enum class Delivery { SENDING, SENT, DELIVERED, READ, FAILED }
+
 data class LiveMessage(
     val id: String,
     val fromMe: Boolean,
     val text: String,
     val sentAt: Long,
+    val clientId: String? = null,
+    val kind: MessageKind = MessageKind.TEXT,
+    /** Server id of a shared photo or voice note. */
+    val mediaId: String? = null,
+    val durationMs: Long = 0,
+    val width: Int = 0,
+    val height: Int = 0,
+    /** My own photo or voice note on this phone, shown while it uploads. */
+    val localPath: String? = null,
+    /** A line from the app itself ("Missed call", "Video call ended"), shown centred. */
+    val system: Boolean = false,
+    val delivery: Delivery = if (fromMe) Delivery.SENT else Delivery.DELIVERED
+) {
     /** Shown greyed out until the server echoes it back. */
-    val pending: Boolean = false,
-    val clientId: String? = null
-)
+    val pending: Boolean get() = delivery == Delivery.SENDING
+}
 
 object Money {
     private val inr: NumberFormat = NumberFormat.getCurrencyInstance(Locale("en", "IN"))
@@ -74,6 +99,20 @@ object Countries {
         val candidates = listOf(networkCountryIso, simCountryIso, Locale.getDefault().country)
         return candidates.firstNotNullOfOrNull { c -> c?.uppercase()?.takeIf { code -> all.any { it.code == code } } } ?: "IN"
     }
+}
+
+/** Why a call inside a chat stopped, in words a person understands. */
+fun callEndReasonText(reason: String): String = when (reason) {
+    "ended" -> "Call ended"
+    "peer_ended" -> "Your partner ended the call"
+    "declined" -> "Call declined"
+    "peer_declined" -> "Your partner declined the call"
+    "no_answer" -> "No answer"
+    "connect_failed" -> "The call couldn't connect"
+    "connection_lost" -> "The call was disconnected"
+    "insufficient_balance" -> "Not enough balance for the call"
+    "peer_insufficient_balance" -> "Your partner's balance ran out"
+    else -> "Call ended"
 }
 
 /** Why a session ended, in words a person understands. */

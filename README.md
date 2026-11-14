@@ -7,13 +7,15 @@ Server: Node.js 22 + SQLite in [`server/`](server/README.md).
 
 ## What the app does
 
-- Onboarding with nickname, date-of-birth check (18+) and disclosure. The server checks 18+ again.
+- Violet theme with a Light/Dark switch in Profile (saved on the phone). Every button, chip and card shrinks slightly and ripples when pressed, and selected choices are filled violet with a check mark.
+- Onboarding with nickname and date of birth. The field formats itself as DD/MM/YYYY while you type digits (05041998 → 05/04/1998), has a calendar picker, and Continue stays disabled until the date is real and you're 18+. The server checks 18+ again.
 - **Live** (needs the server):
-  - You pick your own identity, **Alpha** (men), **Beta** (women) or **Lambda** (LGBTQ+), and which of those you want to meet. A match needs both people's choices to include each other.
+  - You pick your own identity, **Alpha** (men), **Beta** (women) or **Lambda** (LGBTQ+), and any combination of those you want to meet (multi-select). A match needs both people's choices to include each other.
   - Matching is same-country first, then worldwide after 15 seconds.
   - Every session is exactly two people. Text goes over a WebSocket; audio and video go peer-to-peer over WebRTC, with the server relaying the offer, answer and ICE candidates.
-  - Room codes: create or enter a code, and the two people who use it are connected privately.
-  - Controls: mute, camera on/off, flip camera, speaker, next, end, and report-and-block.
+  - Room codes: create or enter a code, and the two people who use it are connected privately, with the same features as random sessions.
+  - Chat (WhatsApp-style): partner's name and status (Online, typing…, recording audio…, In call), voice and video call buttons, violet bubbles with time and sent/delivered/read ticks, emoji panel, photos (gallery or camera, with a preview before sending and a full-screen viewer), and voice notes (timer and cancel while recording; play, pause, seek and duration in the bubble).
+  - Calls from the chat ring the partner, who can accept or decline. The call screen is full screen with mute, speaker, camera (switches audio ↔ video, and the rate with it), flip, an MM:SS timer, a red end button, and a button back to the chat.
 - **Wallet**: ₹10,000 credited once at sign-up. Per-minute charges apply only while both people are connected, never while searching or ringing, and the session ends cleanly at ₹0. Top-ups go through Razorpay with UPI first, and the wallet is credited only after the server has verified the payment with Razorpay.
 - **Recent Calls** (kept on the device) and **Profile** (date of birth, identity, country, wallet, settings).
 - Settings: nickname, dark mode, screenshot blocking (`FLAG_SECURE`), privacy policy link, delete all data (this also deletes the live account on the server).
@@ -29,10 +31,17 @@ Server: Node.js 22 + SQLite in [`server/`](server/README.md).
 ## Tests
 
 ```
-./gradlew testDebugUnitTest
+./gradlew testDebugUnitTest                      # unit tests
+cd server && npm test                            # 41 server tests
 ```
 
-Unit tests cover the age check and the live protocol parsing. Server tests: `cd server && npm test`.
+- App unit tests: date-of-birth mask, cursor mapping and 18+ check; top-up amount limits; Razorpay error messages; photo scaling; chat/call status text; wallet history; the live protocol (every event and message).
+- App ↔ server end-to-end (`app/src/test/java/com/example/e2e`): the app's own `LiveApi`/`LiveSocket` against a real server. Random matching after a room-code session, chat both ways with typing and read receipts, random audio call signalling and billing, in-chat video call ring/accept/switch/hang-up, declined and unanswered calls, photos and voice notes (and that outsiders can't fetch them), room-code video sessions, and wallet history. They run when `E2E_SERVER_URL` is set; CI starts a server and runs them on every push:
+
+  ```
+  (cd server && PORT=18090 REGISTER_PER_IP_PER_HOUR=10000 RING_TIMEOUT_MS=5000 DB_PATH=/tmp/e2e.db MEDIA_DIR=/tmp/e2e-media npm start) &
+  E2E_SERVER_URL=http://127.0.0.1:18090 ./gradlew testDebugUnitTest
+  ```
 
 ## Release build
 
@@ -56,6 +65,6 @@ The wallet is credited only when the server has verified the checkout signature 
 - Host a privacy policy and set `PRIVACY_POLICY_URL`; link it in the Play Console.
 - Complete the Data safety form and the content rating questionnaire, and declare the app as 18+.
 - Live is user-to-user content: complete Play's UGC requirements (published terms, in-app reporting and blocking, which exist, and a moderation process for reports in the `reports` table), and declare camera/microphone use in the Data safety form.
-- Run a TURN server (e.g. coturn) and set `TURN_URLS`/`TURN_SECRET`; without it many calls on mobile data won't connect.
+- Set up TURN; without it many calls on mobile data won't connect (see "Calls across networks" in [server/README.md](server/README.md)).
 - Calls currently stop if the app goes to the background (no foreground service yet).
 - Decide on the application ID; it cannot change after the first upload.

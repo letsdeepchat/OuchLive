@@ -1,5 +1,7 @@
 package com.example.ui.screens.live
 
+import com.example.ui.components.OuchButton
+import com.example.ui.components.OuchButtonStyle
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -50,11 +52,11 @@ fun SessionEndedScreen(state: LiveState.Ended, onNext: () -> Unit, onDone: () ->
                 }
             }
             if (outOfMoney) {
-                Button(onClick = onAddMoney, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Add money") }
+                OuchButton(onClick = onAddMoney, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Add money") }
             } else if (state.wants != null) {
-                Button(onClick = onNext, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Find someone new") }
+                OuchButton(onClick = onNext, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Find someone new") }
             }
-            OutlinedButton(onClick = onDone, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Done") }
+            OuchButton(onClick = onDone, style = OuchButtonStyle.SECONDARY, modifier = Modifier.fillMaxWidth().heightIn(min = 52.dp)) { Text("Done") }
         }
     }
 }

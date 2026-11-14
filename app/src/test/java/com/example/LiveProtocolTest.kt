@@ -89,4 +89,61 @@ class LiveProtocolTest {
         assertEquals("IN", Countries.guess("in", null))
         assertEquals("BR", Countries.guess("", "br"))
     }
+
+    @Test
+    fun parsesCallEventsReceiptsAndTyping() {
+        val ring = Protocol.parse("""{"type":"call_incoming","callMode":"video","ratePaisePerMinute":400,"iceServers":[{"urls":"stun:s"}]}""") as ServerEvent.CallIncoming
+        assertEquals(LiveMode.VIDEO, ring.callMode)
+        assertEquals(400L, ring.ratePaisePerMinute)
+        assertEquals(1, ring.iceServers.size)
+        assertTrue(Protocol.parse("""{"type":"call_ringing","callMode":"audio","ratePaisePerMinute":200}""") is ServerEvent.CallRinging)
+        assertTrue((Protocol.parse("""{"type":"call_accepted","callMode":"audio","initiator":true}""") as ServerEvent.CallAccepted).initiator)
+        assertEquals("active", (Protocol.parse("""{"type":"call_state","state":"active","callMode":"audio"}""") as ServerEvent.CallState).state)
+        val mode = Protocol.parse("""{"type":"call_mode","callMode":"audio","by":"peer","ratePaisePerMinute":200}""") as ServerEvent.CallModeChanged
+        assertFalse(mode.byMe)
+        assertEquals(LiveMode.AUDIO, mode.callMode)
+        assertEquals("no_answer", (Protocol.parse("""{"type":"call_ended","reason":"no_answer","callMode":"video"}""") as ServerEvent.CallEnded).reason)
+        assertNull(Protocol.parse("""{"type":"call_incoming","callMode":"chat"}"""))
+
+        val r = Protocol.parse("""{"type":"receipt","status":"read","ids":["m1","m2",""]}""") as ServerEvent.Receipt
+        assertEquals(listOf("m1", "m2"), r.ids)
+        assertEquals("recording", (Protocol.parse("""{"type":"typing","activity":"recording"}""") as ServerEvent.Typing).activity)
+        assertEquals("typing", (Protocol.parse("""{"type":"typing"}""") as ServerEvent.Typing).activity)
+
+        val billing = Protocol.parse("""{"type":"billing","state":"live","ratePaisePerMinute":400,"billedMode":"video"}""") as ServerEvent.Billing
+        assertEquals(LiveMode.VIDEO, billing.billedMode)
+        assertEquals(400L, billing.ratePaisePerMinute)
+    }
+
+    @Test
+    fun parsesPhotoAndVoiceMessages() {
+        val photo = Protocol.parse("""{"type":"chat","from":"peer","id":"m1","kind":"image","mediaId":"x","width":640,"height":480,"text":"","sentAt":1}""") as ServerEvent.Chat
+        assertEquals(com.example.live.MessageKind.IMAGE, photo.message.kind)
+        assertEquals("x", photo.message.mediaId)
+        assertEquals(640, photo.message.width)
+        val voice = Protocol.parse("""{"type":"chat","from":"me","id":"m2","clientId":"c","kind":"voice","mediaId":"y","durationMs":4200,"sentAt":1}""") as ServerEvent.Chat
+        assertEquals(com.example.live.MessageKind.VOICE, voice.message.kind)
+        assertEquals(4200L, voice.message.durationMs)
+        val m = Protocol.parse("""{"type":"matched","sessionId":"s","mode":"chat","ratesPaise":{"chat":100,"audio":200,"video":400},"peer":{}}""") as ServerEvent.Matched
+        assertEquals(400L, m.ratesPaise[LiveMode.VIDEO])
+    }
+
+    @Test
+    fun buildsCallAndMediaMessages() {
+        assertEquals("video", JSONObject(Protocol.callStart(LiveMode.VIDEO)).getString("callMode"))
+        assertEquals("call_accept", JSONObject(Protocol.callAccept()).getString("type"))
+        assertEquals("call_decline", JSONObject(Protocol.callDecline()).getString("type"))
+        assertEquals("call_end", JSONObject(Protocol.callEnd()).getString("type"))
+        assertEquals("audio", JSONObject(Protocol.callSwitch(LiveMode.AUDIO)).getString("callMode"))
+        val img = JSONObject(Protocol.chatImage("id1", 10, 20, "c1"))
+        assertEquals("image", img.getString("kind"))
+        assertEquals(20, img.getInt("height"))
+        val v = JSONObject(Protocol.chatVoice("id2", 3000, "c2"))
+        assertEquals("voice", v.getString("kind"))
+        assertEquals(3000L, v.getLong("durationMs"))
+        assertEquals("text", JSONObject(Protocol.chat("hi", "c3")).getString("kind"))
+        val rc = JSONObject(Protocol.receipt("delivered", listOf("a", "b")))
+        assertEquals(2, rc.getJSONArray("ids").length())
+        assertEquals("recording", JSONObject(Protocol.typing("recording")).getString("activity"))
+    }
 }

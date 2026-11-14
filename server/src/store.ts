@@ -296,6 +296,20 @@ export class Store {
     });
   }
 
+  /** The user's recent top-up attempts, newest first, for the wallet history. */
+  listOrders(userId: string, limit: number): { orderId: string; amountPaise: number; status: PaymentOrder["status"]; createdAt: number; updatedAt: number }[] {
+    const rows = this.db
+      .prepare("SELECT order_id, amount_paise, status, created_at, updated_at FROM payment_orders WHERE user_id = ? ORDER BY created_at DESC, rowid DESC LIMIT ?")
+      .all(userId, limit) as Row[];
+    return rows.map((r) => ({
+      orderId: String(r.order_id),
+      amountPaise: Number(r.amount_paise),
+      status: r.status as PaymentOrder["status"],
+      createdAt: Number(r.created_at),
+      updatedAt: Number(r.updated_at),
+    }));
+  }
+
   markOrderFailed(orderId: string, now = Date.now()): void {
     this.db
       .prepare("UPDATE payment_orders SET status = 'failed', updated_at = ? WHERE order_id = ? AND status = 'created'")

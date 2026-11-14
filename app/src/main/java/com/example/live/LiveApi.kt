@@ -6,6 +6,7 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
+import okhttp3.Response
 import org.json.JSONException
 import org.json.JSONObject
 import java.io.IOException
@@ -24,6 +25,11 @@ data class RemoteUser(
 
 data class LedgerEntry(val id: Long, val amountPaise: Long, val kind: String, val note: String, val createdAt: Long)
 
+/** A top-up attempt: "created" (not finished), "paid" or "failed". */
+data class TopUpOrder(val orderId: String, val amountPaise: Long, val status: String, val createdAt: Long, val updatedAt: Long)
+
+data class WalletData(val balancePaise: Long, val entries: List<LedgerEntry>, val orders: List<TopUpOrder>)
+
 data class ServerConfig(
     val ratesPaisePerMinute: Map<LiveMode, Long>,
     val signupCreditPaise: Long,
@@ -38,10 +44,16 @@ data class PaymentOrder(val orderId: String, val amountPaise: Long, val provider
 enum class PaymentStatus { CREDITED, PENDING }
 
 /** REST client for server/. Every call runs on the IO dispatcher and returns Result. */
-class LiveApi(private val baseUrl: String, private val http: OkHttpClient) {
+class LiveApi(
+    private val baseUrl: String,
+    private val http: OkHttpClient,
+    /** Only the end-to-end tests talk to a local http:// server; the app always needs HTTPS. */
+    private val allowCleartextForTests: Boolean = false
+) {
 
     /** Live features need an HTTPS server URL in .env (LIVE_SERVER_URL). Cleartext is disabled app-wide. */
-    val configured: Boolean get() = baseUrl.startsWith("https://")
+    val configured: Boolean
+        get() = baseUrl.startsWith("https://") || (allowCleartextForTests && baseUrl.startsWith("http://"))
 
     private val json = "application/json; charset=utf-8".toMediaType()
 
@@ -94,7 +106,7 @@ class LiveApi(private val baseUrl: String, private val http: OkHttpClient) {
             signupCreditPaise = o.optLong("signupCreditPaise"),
             paymentsEnabled = p.optBoolean("enabled"),
             topupPacksPaise = if (packs == null) emptyList() else (0 until packs.length()).map { packs.optLong(it) },
-            topupMinPaise = p.optLong("minPaise", 1000),
+            topupMinPaise = p.optLong("minPaise", 100),
             topupMaxPaise = p.optLong("maxPaise", 5_000_000)
         )
     }
@@ -121,14 +133,73 @@ class LiveApi(private val baseUrl: String, private val http: OkHttpClient) {
 
     suspend fun deleteMe(token: String): Result<Unit> = runCatching { call("DELETE", "/v1/me", token); Unit }
 
-    suspend fun wallet(token: String): Result<Pair<Long, List<LedgerEntry>>> = runCatching {
+    suspend fun wallet(token: String): Result<WalletData> = runCatching {
         val o = call("GET", "/v1/wallet?limit=50", token)
         val arr = o.optJSONArray("entries")
         val entries = if (arr == null) emptyList() else (0 until arr.length()).map { i ->
             val e = arr.getJSONObject(i)
             LedgerEntry(e.optLong("id"), e.optLong("amountPaise"), e.optString("kind"), e.optString("note"), e.optLong("createdAt"))
         }
-        o.optLong("balancePaise") to entries
+        val ords = o.optJSONArray("orders")
+        val orders = if (ords == null) emptyList() else (0 until ords.length()).map { i ->
+            val e = ords.getJSONObject(i)
+            TopUpOrder(e.optString("orderId"), e.optLong("amountPaise"), e.optString("status"), e.optLong("createdAt"), e.optLong("updatedAt"))
+        }
+        WalletData(o.optLong("balancePaise"), entries, orders)
+    }
+
+    /** Uploads a photo or voice note for the current session. Returns its media id. */
+    suspend fun uploadMedia(token: String, kind: MessageKind, contentType: String, bytes: ByteArray): Result<String> = runCatching {
+        withContext(Dispatchers.IO) {
+            if (!configured) throw LiveApiException("not_configured", "Live features aren't set up in this build.")
+            val request = Request.Builder()
+                .url(baseUrl.trimEnd('/') + "/v1/media?kind=" + kind.wire)
+                .header("Authorization", "Bearer $token")
+                .post(bytes.toRequestBody(contentType.toMediaType()))
+                .build()
+            try {
+                http.newCall(request).execute().use { res -> parseOrThrow(res).getString("mediaId") }
+            } catch (e: IOException) {
+                throw LiveApiException("network", "Couldn't send it. Check your internet connection.")
+            }
+        }
+    }
+
+    /** Downloads a photo or voice note shared in the current session. */
+    suspend fun downloadMedia(token: String, mediaId: String): Result<ByteArray> = runCatching {
+        withContext(Dispatchers.IO) {
+            if (!configured) throw LiveApiException("not_configured", "Live features aren't set up in this build.")
+            val request = Request.Builder()
+                .url(baseUrl.trimEnd('/') + "/v1/media/" + mediaId)
+                .header("Authorization", "Bearer $token")
+                .build()
+            try {
+                http.newCall(request).execute().use { res ->
+                    if (!res.isSuccessful) parseOrThrow(res)
+                    res.body?.bytes() ?: throw LiveApiException("bad_response", "Empty file.")
+                }
+            } catch (e: IOException) {
+                throw LiveApiException("network", "Couldn't load it. Check your internet connection.")
+            }
+        }
+    }
+
+    private fun parseOrThrow(res: Response): JSONObject {
+        val text = res.body?.string().orEmpty()
+        val parsed = try {
+            if (text.isBlank()) JSONObject() else JSONObject(text)
+        } catch (e: JSONException) {
+            throw LiveApiException("bad_response", "The server sent an unexpected response.", res.code)
+        }
+        if (!res.isSuccessful) {
+            val err = parsed.optJSONObject("error")
+            throw LiveApiException(
+                err?.optString("code") ?: "http_${res.code}",
+                err?.optString("message")?.takeIf { it.isNotBlank() } ?: "The server returned an error (${res.code}).",
+                res.code
+            )
+        }
+        return parsed
     }
 
     suspend fun createOrder(token: String, amountPaise: Long): Result<PaymentOrder> = runCatching {

@@ -1,6 +1,5 @@
 package com.example.ui.screens
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -13,12 +12,13 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.filled.AccountBalanceWallet
 import androidx.compose.material.icons.filled.Cake
+import androidx.compose.material.icons.filled.DarkMode
+import androidx.compose.material.icons.filled.LightMode
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.Card
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.ListItem
@@ -42,6 +42,8 @@ import com.example.live.Identity
 import com.example.live.Money
 import com.example.ui.components.AdaptiveContainer
 import com.example.ui.components.Avatar
+import com.example.ui.components.SelectChip
+import com.example.ui.components.tactile
 import com.example.ui.screens.live.CountryPicker
 import java.util.Calendar
 
@@ -53,7 +55,8 @@ fun ProfileScreen(
     balancePaise: Long?,
     onUpdateLive: (identity: Identity?, country: String?, done: (String?) -> Unit) -> Unit,
     onOpenWallet: () -> Unit,
-    onOpenSettings: () -> Unit
+    onOpenSettings: () -> Unit,
+    onDarkMode: (Boolean) -> Unit = {}
 ) {
     var saving by rememberSaveable { mutableStateOf(false) }
     var error by rememberSaveable { mutableStateOf<String?>(null) }
@@ -105,15 +108,12 @@ fun ProfileScreen(
                     Text("I identify as", style = MaterialTheme.typography.labelLarge)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Identity.entries.forEach { id ->
-                            FilterChip(
+                            SelectChip(
                                 selected = account.identity == id.wire,
                                 onClick = { if (account.identity != id.wire && !saving) save(identity = id) },
-                                label = {
-                                    Column(Modifier.padding(vertical = 6.dp)) {
-                                        Text(id.label, style = MaterialTheme.typography.labelLarge)
-                                        Text(id.meaning, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                },
+                                label = id.label,
+                                sublabel = id.meaning,
+                                enabled = !saving,
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -124,11 +124,31 @@ fun ProfileScreen(
                             headlineContent = { Text("Country") },
                             supportingContent = { Text("${Countries.flag(account.country)} ${Countries.name(account.country)}") },
                             trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                            modifier = Modifier.clickable(enabled = !saving) { pickCountry = true }
+                            modifier = Modifier.tactile(onClick = { pickCountry = true }, enabled = !saving)
                         )
                     }
                     if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                     error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                }
+
+                Text("Appearance", style = MaterialTheme.typography.titleMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    SelectChip(
+                        selected = !profile.darkMode,
+                        onClick = { if (profile.darkMode) onDarkMode(false) },
+                        label = "Light",
+                        sublabel = "Off-white and violet",
+                        leading = { Icon(Icons.Default.LightMode, contentDescription = null) },
+                        modifier = Modifier.weight(1f)
+                    )
+                    SelectChip(
+                        selected = profile.darkMode,
+                        onClick = { if (!profile.darkMode) onDarkMode(true) },
+                        label = "Dark",
+                        sublabel = "Obsidian and violet",
+                        leading = { Icon(Icons.Default.DarkMode, contentDescription = null) },
+                        modifier = Modifier.weight(1f)
+                    )
                 }
 
                 HorizontalDivider()
@@ -138,7 +158,7 @@ fun ProfileScreen(
                         headlineContent = { Text("Wallet") },
                         supportingContent = { Text(balancePaise?.let { Money.format(it) } ?: "Set up live chat to get your wallet") },
                         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                        modifier = Modifier.clickable(onClick = onOpenWallet)
+                        modifier = Modifier.tactile(onClick = onOpenWallet)
                     )
                     HorizontalDivider()
                     ListItem(
@@ -146,7 +166,7 @@ fun ProfileScreen(
                         headlineContent = { Text("Settings") },
                         supportingContent = { Text("Nickname, dark mode, privacy, delete data") },
                         trailingContent = { Icon(Icons.AutoMirrored.Filled.KeyboardArrowRight, contentDescription = null) },
-                        modifier = Modifier.clickable(onClick = onOpenSettings)
+                        modifier = Modifier.tactile(onClick = onOpenSettings)
                     )
                 }
             }
