@@ -2,7 +2,7 @@
 
 An 18+ Android app for random 1-on-1 text chat, audio calls and video calls with real people, plus private rooms by code. Paid per minute from an in-app wallet. There is no AI chat and no third-party AI API.
 
-Kotlin · Jetpack Compose · Room · OkHttp · WebRTC · minSdk 24 · targetSdk 35 · App ID `com.aistudio.ouchlive.gpkjqy`
+Kotlin · Jetpack Compose · Room · OkHttp · WebRTC · minSdk 24 · targetSdk 35 · App ID `com.ouchlive.app`
 Server: Node.js 22 + SQLite in [`server/`](server/README.md).
 
 ## What the app does
