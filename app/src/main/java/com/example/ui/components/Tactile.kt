@@ -45,6 +45,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
@@ -53,6 +54,14 @@ import com.example.ui.theme.Danger
 import com.example.ui.theme.Violet300
 import com.example.ui.theme.Violet400
 import com.example.ui.theme.VioletGradient
+
+/** Wraps [action] so taps closer together than [windowMs] run it once. See [com.example.domain.TapThrottle]. */
+@Composable
+fun rememberThrottled(windowMs: Long = 700, action: () -> Unit): () -> Unit {
+    val latest = androidx.compose.runtime.rememberUpdatedState(action)
+    val throttle = remember(windowMs) { com.example.domain.TapThrottle(windowMs) { android.os.SystemClock.elapsedRealtime() } }
+    return remember(throttle) { { if (throttle.tryAcquire()) latest.value() } }
+}
 
 /** Press scale used everywhere: everything you tap shrinks a little while your finger is on it. */
 const val PRESSED_SCALE = 0.96f
@@ -142,8 +151,13 @@ fun OuchButton(
 
 /**
  * A choice that is unmistakably on or off.
- * Off: thin muted border, faint fill, secondary text.
- * On:  violet gradient fill, bright 2 dp border, glow, white text and a check mark.
+ * Off: muted border, faint fill, secondary text.
+ * On:  violet gradient fill, bright border, glow, white text and a check mark.
+ *
+ * Geometry never depends on [selected] (or on light/dark mode): the border width, font weight and
+ * the check mark's slot are the same in both states, so toggling only changes colours. Before this,
+ * the selected chip got a bolder label plus an 18 dp check icon, which made its text wrap and its
+ * height differ from its neighbour's (e.g. Profile's Light/Dark chips swapped sizes with the theme).
  */
 @Composable
 fun SelectChip(
@@ -168,7 +182,6 @@ fun SelectChip(
         },
         label = "chip-border"
     )
-    val borderWidth by animateDpAsState(if (selected || pressed) 2.dp else 1.dp, label = "chip-border-width")
     val glow by animateDpAsState(if (selected) 10.dp else 0.dp, label = "chip-glow")
     val textColor = if (selected) Color.White else scheme.onSurfaceVariant
     val background: Brush = if (selected) VioletGradient else SolidColor(scheme.onSurface.copy(alpha = if (pressed) 0.08f else 0.04f))
@@ -177,32 +190,44 @@ fun SelectChip(
             .alpha(if (enabled) 1f else 0.45f)
             .shadow(glow, shape, ambientColor = Violet400, spotColor = Violet400)
             .tactile(onClick, enabled, shape, role = Role.Checkbox, interaction = interaction)
+            .semantics { stateDescription = if (selected) "Selected" else "Not selected" }
             .background(background, shape)
-            .border(borderWidth, borderColor, shape)
-            .padding(horizontal = 12.dp, vertical = 10.dp)
+            .border(CHIP_BORDER, borderColor, shape)
+            .defaultMinSize(minHeight = 48.dp)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        contentAlignment = Alignment.CenterStart
     ) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             leading?.let {
                 CompositionLocalProvider(LocalContentColor provides textColor) { it() }
             }
-            Column(Modifier.weight(1f, fill = false)) {
+            Column(Modifier.weight(1f)) {
                 Text(
                     label,
                     color = textColor,
                     style = MaterialTheme.typography.labelLarge,
-                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                    fontWeight = FontWeight.SemiBold,
                     textAlign = TextAlign.Start
                 )
                 sublabel?.let {
                     Text(it, color = textColor.copy(alpha = if (selected) 0.9f else 0.8f), style = MaterialTheme.typography.labelSmall)
                 }
             }
-            if (showCheck && selected) {
-                Icon(Icons.Default.CheckCircle, contentDescription = "Selected", tint = Color.White, modifier = Modifier.size(18.dp))
+            if (showCheck) {
+                // Always laid out; only shown when selected, so the label wraps the same either way.
+                Icon(
+                    Icons.Default.CheckCircle,
+                    contentDescription = null,
+                    tint = Color.White,
+                    modifier = Modifier.size(16.dp).alpha(if (selected) 1f else 0f)
+                )
             }
         }
     }
 }
+
+/** One stroke width for chips and cards in every state, so selection and theme never move anything. */
+val CHIP_BORDER = 1.5.dp
 
 /** A round icon button with press feedback and an optional "on" state (used on the call screen). */
 @Composable

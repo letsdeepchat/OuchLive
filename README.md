@@ -17,8 +17,9 @@ Server: Node.js 22 + SQLite in [`server/`](server/README.md).
   - Chat (WhatsApp-style): partner's name and status (Online, typing…, recording audio…, In call), voice and video call buttons, violet bubbles with time and sent/delivered/read ticks, emoji panel, photos (gallery or camera, with a preview before sending and a full-screen viewer), and voice notes (timer and cancel while recording; play, pause, seek and duration in the bubble).
   - Calls from the chat ring the partner, who can accept or decline. The call screen is full screen with mute, speaker, camera (switches audio ↔ video, and the rate with it), flip, an MM:SS timer, a red end button, and a button back to the chat.
 - **Wallet**: ₹10,000 credited once at sign-up. Per-minute charges apply only while both people are connected, never while searching or ringing, and the session ends cleanly at ₹0. Top-ups go through Razorpay with UPI first, and the wallet is credited only after the server has verified the payment with Razorpay.
-- **Recent Calls** (kept on the device) and **Profile** (date of birth, identity, country, wallet, settings).
-- Settings: nickname, dark mode, screenshot blocking (`FLAG_SECURE`), privacy policy link, delete all data (this also deletes the live account on the server).
+- **Recent Calls** (kept on the device). Tap a row to open that person: every call with them, and Message, Voice and Video buttons that invite them to a new private session (they get a ringing card and can accept or decline).
+- **Profile** (date of birth, identity, country, wallet, settings).
+- Settings: nickname, dark mode, screenshot blocking (`FLAG_SECURE`; switched off in current builds so UI issues can be reported with screenshots. Set `SCREENSHOT_BLOCKING=true` in `.env` to turn it back on), privacy policy link, delete all data (this also deletes the live account on the server).
 - Backups disabled; cleartext traffic disabled; release builds minified.
 
 ## Run locally
@@ -32,7 +33,7 @@ Server: Node.js 22 + SQLite in [`server/`](server/README.md).
 
 ```
 ./gradlew testDebugUnitTest                      # unit tests
-cd server && npm test                            # 41 server tests
+cd server && npm test                            # 45 server tests
 ```
 
 - App unit tests: date-of-birth mask, cursor mapping and 18+ check; top-up amount limits; Razorpay error messages; photo scaling; chat/call status text; wallet history; the live protocol (every event and message).
@@ -67,4 +68,5 @@ The wallet is credited only when the server has verified the checkout signature 
 - Live is user-to-user content: complete Play's UGC requirements (published terms, in-app reporting and blocking, which exist, and a moderation process for reports in the `reports` table), and declare camera/microphone use in the Data safety form.
 - Set up TURN; without it many calls on mobile data won't connect (see "Calls across networks" in [server/README.md](server/README.md)).
 - Calls currently stop if the app goes to the background (no foreground service yet).
+- Turn screenshot blocking back on: `SCREENSHOT_BLOCKING=true` in `.env` (or in CI variables) before building the store release.
 - Decide on the application ID; it cannot change after the first upload.

@@ -14,11 +14,14 @@ android {
     applicationId = "com.ouchlive.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 2
-    versionName = "1.0"
+    versionCode = 3
+    versionName = "1.0.1"
     // Read from .env (falling back to .env.example) at build time.
     buildConfigField("String", "LIVE_SERVER_URL", javaString(envValue("LIVE_SERVER_URL")))
     buildConfigField("String", "PRIVACY_POLICY_URL", javaString(envValue("PRIVACY_POLICY_URL")))
+    // Screenshot blocking (FLAG_SECURE) is switched off while UI issues are being reported with screenshots.
+    // Set SCREENSHOT_BLOCKING=true in .env (or flip the default here) to turn it back on before launch.
+    buildConfigField("boolean", "SCREENSHOT_BLOCKING", (envValue("SCREENSHOT_BLOCKING").ifEmpty { "false" } == "true").toString())
   }
 
   val keystorePath = System.getenv("KEYSTORE_PATH")
@@ -49,7 +52,13 @@ android {
     compose = true
     buildConfig = true
   }
-  testOptions { unitTests { isReturnDefaultValues = true } }
+  testOptions {
+    unitTests {
+      isReturnDefaultValues = true
+      // Robolectric layout tests (app/src/test/.../ui) measure real Compose layouts on the JVM.
+      isIncludeAndroidResources = true
+    }
+  }
 }
 
 /** Reads a key from .env, falling back to .env.example; quotes around the value are optional. */
@@ -88,5 +97,9 @@ dependencies {
   debugImplementation(libs.androidx.compose.ui.tooling)
   "ksp"(libs.androidx.room.compiler)
   testImplementation(libs.junit)
-  testImplementation("org.json:json:20240303")
+  testImplementation(libs.json)
+  testImplementation(libs.robolectric)
+  testImplementation(platform(libs.androidx.compose.bom))
+  testImplementation(libs.androidx.compose.ui.test.junit4)
+  debugImplementation(libs.androidx.compose.ui.test.manifest)
 }

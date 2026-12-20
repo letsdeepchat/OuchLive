@@ -27,7 +27,27 @@ enum class LiveMode(val wire: String, val label: String) {
     }
 }
 
-data class Peer(val nickname: String, val identity: Identity?, val country: String)
+/** The other person. [id] is their stable server id ("" from servers that predate it). */
+data class Peer(val nickname: String, val identity: Identity?, val country: String, val id: String = "")
+
+/** Which way a phone's camera faces. Front is mirrored in its own preview; rear isn't. */
+enum class Facing(val wire: String) {
+    FRONT("front"), REAR("rear");
+
+    companion object {
+        fun fromWire(value: String?): Facing = if (value == "rear") REAR else FRONT
+    }
+}
+
+/**
+ * One participant's own camera and microphone, as that participant reported it. The app keeps one
+ * of these for me and one for my partner; nothing ever copies one into the other.
+ */
+data class ParticipantMedia(
+    val videoEnabled: Boolean,
+    val audioEnabled: Boolean = true,
+    val facing: Facing = Facing.FRONT
+)
 
 enum class MessageKind(val wire: String) {
     TEXT("text"),
@@ -127,5 +147,8 @@ fun endReasonText(reason: String): String = when (reason) {
     "connection_lost" -> "The connection was lost."
     "reported" -> "You reported this person. You won't be matched with them again."
     "server_shutdown" -> "The service restarted. Please try again."
+    "direct_declined" -> "They declined your invite."
+    "direct_no_answer" -> "No answer. They may be away from their phone."
+    "direct_unavailable" -> "They're not available right now."
     else -> "The session ended."
 }

@@ -21,6 +21,13 @@ import com.example.ui.components.tactile
 import com.example.ui.theme.Violet300
 import com.example.ui.theme.VioletGradient
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.unit.sp
+import com.example.ui.components.CHIP_BORDER
+import com.example.ui.components.rememberThrottled
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -165,20 +172,20 @@ fun LiveHomeScreen(
                 }
 
                 Text("Choose how to talk", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     LiveMode.entries.forEach { m ->
                         ModeCard(
                             mode = m,
                             selected = m == mode,
                             rate = config?.ratesPaisePerMinute?.get(m),
                             onClick = { mode = m },
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                 }
 
                 Text("Who would you like to meet?", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     Identity.entries.forEach { id ->
                         val selected = id in wants
                         SelectChip(
@@ -186,7 +193,7 @@ fun LiveHomeScreen(
                             onClick = { wants = if (selected) wants - id else wants + id },
                             label = id.label,
                             sublabel = id.meaning,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).fillMaxHeight()
                         )
                     }
                 }
@@ -207,7 +214,7 @@ fun LiveHomeScreen(
                 )
 
                 OuchButton(
-                    onClick = { withPermissions("search") },
+                    onClick = rememberThrottled { withPermissions("search") },
                     enabled = wants.isNotEmpty() && socketState == SocketState.CONNECTED,
                     modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)
                 ) {
@@ -234,18 +241,12 @@ fun LiveHomeScreen(
                             "Share a code with someone you know. When you both enter it, you're connected privately, 1-on-1. Filters don't apply.",
                             style = MaterialTheme.typography.bodySmall
                         )
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(
-                                value = code,
-                                onValueChange = { v -> code = v.filter { it.isLetterOrDigit() }.take(12).uppercase() },
-                                label = { Text("Room code") },
-                                singleLine = true,
-                                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, imeAction = ImeAction.Go),
-                                keyboardActions = KeyboardActions(onGo = { if (code.length >= 4) withPermissions("join") }),
-                                modifier = Modifier.weight(1f)
-                            )
-                            OuchButton(onClick = { withPermissions("join") }, enabled = code.length >= 4) { Text("Join") }
-                        }
+                        RoomCodeRow(
+                            code = code,
+                            onCode = { code = it },
+                            onJoin = { withPermissions("join") },
+                            enabled = socketState != SocketState.DISCONNECTED
+                        )
                         OuchButton(onClick = { withPermissions("create") }, style = OuchButtonStyle.SECONDARY, modifier = Modifier.fillMaxWidth()) {
                             Text("Create a new code")
                         }
@@ -273,11 +274,11 @@ private fun ModeCard(mode: LiveMode, selected: Boolean, rate: Long?, onClick: ()
             .shadow(if (selected) 12.dp else 0.dp, shape, ambientColor = scheme.primary, spotColor = scheme.primary)
             .tactile(onClick = onClick, shape = shape, role = Role.RadioButton)
             .background(if (selected) VioletGradient else SolidColor(scheme.onSurface.copy(alpha = 0.04f)), shape)
-            .border(if (selected) 2.dp else 1.dp, if (selected) Violet300 else scheme.outline.copy(alpha = 0.7f), shape)
+            .border(CHIP_BORDER, if (selected) Violet300 else scheme.outline.copy(alpha = 0.7f), shape)
             .semantics { this.selected = selected }
             .padding(vertical = 14.dp, horizontal = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+        verticalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterVertically)
     ) {
         Icon(iconFor(mode), contentDescription = null, tint = fg)
         Text(
@@ -287,9 +288,66 @@ private fun ModeCard(mode: LiveMode, selected: Boolean, rate: Long?, onClick: ()
                 LiveMode.VIDEO -> "Video"
             },
             style = MaterialTheme.typography.labelLarge,
-            fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
-            color = fg
+            fontWeight = FontWeight.SemiBold,
+            color = fg,
+            maxLines = 1
         )
         rate?.let { Text(Money.perMinute(it), style = MaterialTheme.typography.labelSmall, color = fg.copy(alpha = 0.85f)) }
     }
 }
+
+/**
+ * Room code field and Join button on one line. Both are the same height (the row's intrinsic
+ * height, at least 56 dp), share the 16 dp corner radius and sit on one midline. The field has no
+ * floating label (which added 8 dp above the box and pushed it below the button's centre); the hint
+ * and any error live in one always-present line under the row, so the button never moves.
+ */
+@Composable
+private fun RoomCodeRow(code: String, onCode: (String) -> Unit, onJoin: () -> Unit, enabled: Boolean) {
+    var attempted by rememberSaveable { mutableStateOf(false) }
+    val valid = isValidRoomCode(code)
+    val showError = attempted && !valid
+    val shape = RoundedCornerShape(16.dp)
+    val join = rememberThrottled {
+        attempted = true
+        if (isValidRoomCode(code)) onJoin()
+    }
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Row(
+            Modifier.fillMaxWidth().height(IntrinsicSize.Min),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            OutlinedTextField(
+                value = code,
+                onValueChange = { v -> onCode(cleanRoomCode(v)) },
+                placeholder = { Text("Room code", maxLines = 1) },
+                singleLine = true,
+                isError = showError,
+                shape = shape,
+                textStyle = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.SemiBold, letterSpacing = 1.5.sp),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, imeAction = ImeAction.Go),
+                keyboardActions = KeyboardActions(onGo = { join() }),
+                modifier = Modifier.weight(1f).heightIn(min = 56.dp).semantics { contentDescription = "Room code" }
+            )
+            OuchButton(
+                onClick = join,
+                enabled = enabled && valid,
+                shape = shape,
+                modifier = Modifier.fillMaxHeight().widthIn(min = 96.dp)
+            ) { Text("Join", fontWeight = FontWeight.SemiBold, maxLines = 1) }
+        }
+        Text(
+            if (showError) "Room codes are 4 to 12 letters or digits." else "4 to 12 letters or digits · ${code.length}/12",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (showError) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+            modifier = Modifier.padding(start = 4.dp)
+        )
+    }
+}
+
+/** Keeps letters and digits only (spaces, dashes and pasted whitespace are dropped), upper-cased, max 12. */
+fun cleanRoomCode(raw: String): String = raw.filter { it.isLetterOrDigit() && it.code < 128 }.take(12).uppercase()
+
+fun isValidRoomCode(code: String): Boolean = code.length in 4..12 && code.all { it in 'A'..'Z' || it in '0'..'9' }

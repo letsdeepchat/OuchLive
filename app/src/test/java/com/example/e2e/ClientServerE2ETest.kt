@@ -346,4 +346,44 @@ class ClientServerE2ETest {
     }
 
     private fun tag() = UUID.randomUUID().toString().take(4)
+
+    @Test
+    fun recentCallTalkAgainAndPerPersonCameraState() = runBlocking {
+        val a = phone("Tara ${tag()}", Identity.BETA)
+        val b = phone("Arjun ${tag()}", Identity.ALPHA)
+        a.send(Protocol.createCode(LiveMode.CHAT))
+        val code = a.next<ServerEvent.CodeWaiting>().code
+        b.send(Protocol.joinCode(code, LiveMode.CHAT))
+        val first = a.next<ServerEvent.Matched>()
+        b.next<ServerEvent.Matched>()
+        // The id saved to Recent Calls is the partner's real server id.
+        assertEquals(b.userId, first.peer.id)
+        a.send(Protocol.leave())
+        a.next<ServerEvent.SessionEnded>()
+        b.next<ServerEvent.SessionEnded>()
+
+        // Tapping the Recent Calls row -> Video: rings b, b accepts, a direct video session starts.
+        a.send(Protocol.directInvite(first.peer.id, LiveMode.VIDEO))
+        assertEquals(b.userId, a.next<ServerEvent.DirectRinging>().peer.id)
+        val incoming = b.next<ServerEvent.DirectIncoming>()
+        assertEquals(a.userId, incoming.from.id)
+        assertEquals(LiveMode.VIDEO, incoming.mode)
+        b.send(Protocol.directAccept())
+        val ma = a.next<ServerEvent.Matched>()
+        val mb = b.next<ServerEvent.Matched>()
+        assertEquals("direct", ma.kind)
+        assertEquals(LiveMode.VIDEO, ma.mode)
+
+        // a turns their camera off: b receives it stamped as a's, for this session only.
+        a.send(Protocol.signal(Protocol.mediaState(com.example.live.ParticipantMedia(videoEnabled = false))))
+        val sig = b.next<ServerEvent.Signal> { it.data.optString("kind") == "media_state" }
+        val theirs = Protocol.parseMediaState(sig.data, expectedSender = mb.peer.id, sessionId = mb.sessionId, myId = b.userId)
+        assertEquals(false, theirs?.videoEnabled)
+        // The same payload is rejected if treated as coming from anyone else.
+        assertEquals(null, Protocol.parseMediaState(sig.data, expectedSender = "someone-else", sessionId = mb.sessionId, myId = b.userId))
+        a.send(Protocol.leave())
+        a.next<ServerEvent.SessionEnded>()
+        b.next<ServerEvent.SessionEnded>()
+        Unit
+    }
 }

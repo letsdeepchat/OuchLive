@@ -1,6 +1,6 @@
 package com.example.ui.components
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import android.view.WindowManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
@@ -35,21 +35,18 @@ import com.example.live.Identity
 import com.example.live.Peer
 import com.example.live.RtcEngine
 import kotlinx.coroutines.delay
-import org.webrtc.RendererCommon
-import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
 
-/** Renders a WebRTC video track. Detaches and releases the surface when it leaves the screen. */
+/**
+ * Renders one WebRTC video track (mine or my partner's, never both) in a [TextureVideoRenderer].
+ * The renderer is bound to exactly the [track] passed in and detached when it changes or leaves the
+ * screen, so a track can't end up drawing into the other person's view.
+ */
 @Composable
-fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier = Modifier, onTop: Boolean = false) {
+fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier = Modifier, name: String = "video") {
     val context = LocalContext.current
     val renderer = remember {
-        SurfaceViewRenderer(context).apply {
-            init(RtcEngine.eglBase.eglBaseContext, null)
-            setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FILL)
-            setEnableHardwareScaler(true)
-            setZOrderMediaOverlay(onTop)
-        }
+        TextureVideoRenderer(context, name).apply { init(RtcEngine.eglBase.eglBaseContext) }
     }
     DisposableEffect(renderer) { onDispose { renderer.release() } }
     DisposableEffect(track, renderer) {
@@ -62,7 +59,7 @@ fun VideoView(track: VideoTrack, mirror: Boolean, modifier: Modifier = Modifier,
 /** Keeps the screen on while a call is showing. */
 @Composable
 fun KeepScreenOn() {
-    val activity = LocalContext.current as? Activity ?: return
+    val activity = LocalActivity.current ?: return
     DisposableEffect(Unit) {
         activity.window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         onDispose { activity.window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) }

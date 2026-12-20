@@ -1,6 +1,11 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.IntrinsicSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -106,7 +111,7 @@ fun ProfileScreen(
                 if (account != null) {
                     Text("Live matching", style = MaterialTheme.typography.titleMedium)
                     Text("I identify as", style = MaterialTheme.typography.labelLarge)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         Identity.entries.forEach { id ->
                             SelectChip(
                                 selected = account.identity == id.wire,
@@ -114,7 +119,7 @@ fun ProfileScreen(
                                 label = id.label,
                                 sublabel = id.meaning,
                                 enabled = !saving,
-                                modifier = Modifier.weight(1f)
+                                modifier = Modifier.weight(1f).fillMaxHeight()
                             )
                         }
                     }
@@ -127,19 +132,22 @@ fun ProfileScreen(
                             modifier = Modifier.tactile(onClick = { pickCountry = true }, enabled = !saving)
                         )
                     }
-                    if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
-                    error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    // A fixed-height status line: the spinner or error appearing never pushes the cards below.
+                    Box(Modifier.fillMaxWidth().heightIn(min = 20.dp), contentAlignment = Alignment.CenterStart) {
+                        if (saving) CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
+                        else error?.let { Text(it, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall) }
+                    }
                 }
 
                 Text("Appearance", style = MaterialTheme.typography.titleMedium)
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     SelectChip(
                         selected = !profile.darkMode,
                         onClick = { if (profile.darkMode) onDarkMode(false) },
                         label = "Light",
                         sublabel = "Off-white and violet",
                         leading = { Icon(Icons.Default.LightMode, contentDescription = null) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                     SelectChip(
                         selected = profile.darkMode,
@@ -147,7 +155,7 @@ fun ProfileScreen(
                         label = "Dark",
                         sublabel = "Obsidian and violet",
                         leading = { Icon(Icons.Default.DarkMode, contentDescription = null) },
-                        modifier = Modifier.weight(1f)
+                        modifier = Modifier.weight(1f).fillMaxHeight()
                     )
                 }
 

@@ -24,6 +24,12 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.material.icons.filled.Refresh
+import com.example.ui.components.rememberThrottled
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -103,8 +109,6 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -239,6 +243,7 @@ fun SessionScreen(state: LiveState.InSession, live: LiveViewModel) {
         }
     }
 
+    Box(Modifier.fillMaxSize()) {
     if (showCall && call != null) {
         CallScreen(
             state = state,
@@ -270,18 +275,19 @@ fun SessionScreen(state: LiveState.InSession, live: LiveViewModel) {
         )
     }
 
+    // Drawn in this window, above the chat or the call, so it gets the real system bar, cutout and
+    // keyboard insets. (It used to be a Dialog: dialog windows don't receive those insets, so on
+    // gesture-nav and tall phones its Send/Cancel row ended up under the navigation bar.)
     photoToConfirm?.let { photo ->
-        PhotoConfirmDialog(
+        PhotoPreviewOverlay(
             photo = photo,
-            onDismiss = { photoToConfirm = null },
-            onSend = {
+            onCancel = { photoToConfirm = null },
+            onSend = { img ->
                 photoToConfirm = null
-                when (photo) {
-                    is Uri -> live.sendImage(photo)
-                    is Bitmap -> live.sendImage(photo)
-                }
+                live.sendImage(img)
             }
         )
+    }
     }
 
     if (confirmEnd) {
@@ -320,6 +326,7 @@ private fun ChatScreen(
     val balance by live.balancePaise.collectAsState()
     var viewing by remember { mutableStateOf<String?>(null) }
 
+    Box(Modifier.fillMaxSize()) {
     Column(Modifier.fillMaxSize().background(ouch.chatBackground).imePadding()) {
         ChatHeader(state, onBack, onCall, onReport, onEnd, onNext = live::next)
         BillingStrip(state, balance)
@@ -339,6 +346,7 @@ private fun ChatScreen(
             item(key = "intro") {
                 SystemLine(
                     if (state.kind == "code") "Connected with ${state.peer.nickname} by room code. Messages, photos and voice notes aren't stored after the session."
+                    else if (state.kind == "direct") "You're talking with ${state.peer.nickname} again, privately. Messages, photos and voice notes aren't stored after the session."
                     else "You're chatting with ${state.peer.nickname}. Be kind. You can report and block anyone from the ⋮ menu."
                 )
             }
@@ -350,7 +358,8 @@ private fun ChatScreen(
                         mediaVersion = mediaVersion,
                         live = live,
                         playback = playback,
-                        onOpenImage = { viewing = it }
+                        onOpenImage = { viewing = it },
+                        onRetry = { m.clientId?.let(live::retry) }
                     )
                 }
             }
@@ -370,6 +379,7 @@ private fun ChatScreen(
     viewing?.let { key ->
         val bmp = live.media.image(key)
         if (bmp != null) FullScreenImage(bmp) { viewing = null } else viewing = null
+    }
     }
 }
 
@@ -431,7 +441,7 @@ private fun ChatHeader(
 @Composable
 private fun HeaderIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit, enabled: Boolean = true) {
     Box(
-        Modifier.size(44.dp).tactile(onClick = onClick, enabled = enabled, shape = CircleShape),
+        Modifier.size(48.dp).tactile(onClick = onClick, enabled = enabled, shape = CircleShape),
         contentAlignment = Alignment.Center
     ) {
         Icon(icon, contentDescription = label, tint = Color.White.copy(alpha = if (enabled) 1f else 0.4f))
@@ -513,17 +523,21 @@ private fun MessageRow(
     mediaVersion: Int,
     live: LiveViewModel,
     playback: PlaybackState,
-    onOpenImage: (String) -> Unit
+    onOpenImage: (String) -> Unit,
+    onRetry: () -> Unit = {}
 ) {
     val ouch = LocalOuchColors.current
     val mine = m.fromMe
+    val failed = mine && m.delivery == Delivery.FAILED
     val shape = if (mine) RoundedCornerShape(18.dp, 4.dp, 18.dp, 18.dp) else RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp)
     val bg: Brush = if (mine) VioletGradient else SolidColor(ouch.peerBubble)
     val fg = if (mine) Color.White else ouch.onPeerBubble
+    Column(Modifier.fillMaxWidth(), horizontalAlignment = if (mine) Alignment.End else Alignment.Start) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start) {
         Column(
             Modifier
                 .widthIn(max = 300.dp)
+                .then(if (failed) Modifier.tactile(onClick = onRetry, shape = shape) else Modifier)
                 .clip(shape)
                 .background(bg, shape)
                 .padding(if (m.kind == MessageKind.IMAGE) 4.dp else 0.dp)
@@ -547,6 +561,17 @@ private fun MessageRow(
                 if (mine) DeliveryTick(m.delivery)
             }
         }
+    }
+    if (failed) {
+        Row(
+            Modifier.heightIn(min = 32.dp).tactile(onClick = onRetry, shape = RoundedCornerShape(8.dp)).padding(horizontal = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(Icons.Default.Refresh, contentDescription = null, tint = MaterialTheme.colorScheme.error, modifier = Modifier.size(14.dp))
+            Text("Not sent · Tap to retry", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+        }
+    }
     }
 }
 
@@ -657,7 +682,7 @@ private fun Composer(
             Row(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 50.dp)
+                    .heightIn(min = 52.dp)
                     .background(scheme.surface, RoundedCornerShape(26.dp))
                     .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically
@@ -691,21 +716,19 @@ private fun Composer(
             }
             Spacer(Modifier.width(6.dp))
             val canSend = draft.isNotBlank()
+            val sendOrRecord = rememberThrottled(500) {
+                if (draft.isNotBlank()) {
+                    onSend(draft)
+                    draft = ""
+                } else {
+                    focus.clearFocus()
+                    onRecord()
+                }
+            }
             Box(
                 Modifier
-                    .size(50.dp)
-                    .tactile(
-                        onClick = {
-                            if (canSend) {
-                                onSend(draft)
-                                draft = ""
-                            } else {
-                                focus.clearFocus()
-                                onRecord()
-                            }
-                        },
-                        shape = CircleShape
-                    )
+                    .size(52.dp)
+                    .tactile(onClick = sendOrRecord, shape = CircleShape)
                     .background(VioletGradient, CircleShape),
                 contentAlignment = Alignment.Center
             ) {
@@ -735,7 +758,7 @@ private fun Composer(
 
 @Composable
 private fun ComposerIcon(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, onClick: () -> Unit) {
-    Box(Modifier.size(42.dp).tactile(onClick = onClick, shape = CircleShape), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(48.dp).tactile(onClick = onClick, shape = CircleShape), contentAlignment = Alignment.Center) {
         Icon(icon, contentDescription = label, tint = MaterialTheme.colorScheme.onSurfaceVariant)
     }
 }
@@ -768,63 +791,110 @@ private fun RecordingBar(elapsedMs: Long, onCancel: () -> Unit, onSend: () -> Un
     }
 }
 
+/** The photo the person picked, prepared for sending (scaled, compressed) and shown as a preview. */
+private sealed interface PreparedPreview {
+    data object Loading : PreparedPreview
+    class Ready(val image: com.example.live.PreparedImage, val bitmap: Bitmap) : PreparedPreview
+    data object Failed : PreparedPreview
+}
+
+/**
+ * Full-screen photo preview with Cancel and Send.
+ *
+ * Layout: header, then the photo in the remaining space (weight 1, ContentScale.Fit), then the
+ * action row. The whole column is inset by safeDrawing (status bar, cutout, navigation bar and
+ * keyboard), so a portrait, landscape or very tall screenshot can only shrink to fit; it can never
+ * push the 56 dp Cancel/Send buttons off screen. The photo is decoded, downscaled to 1280 px and
+ * compressed once, off the UI thread, and that same result is what gets sent.
+ */
 @Composable
-private fun PhotoConfirmDialog(photo: Any, onDismiss: () -> Unit, onSend: () -> Unit) {
+internal fun PhotoPreviewOverlay(photo: Any, onCancel: () -> Unit, onSend: (com.example.live.PreparedImage) -> Unit) {
     val context = LocalContext.current
-    val preview by androidx.compose.runtime.produceState<Bitmap?>(initialValue = photo as? Bitmap, photo) {
-        if (photo is Uri) value = com.example.live.ChatImages.fromUri(context, photo)?.let { com.example.live.ChatImages.decode(it.bytes) }
+    val prepared by androidx.compose.runtime.produceState<PreparedPreview>(PreparedPreview.Loading, photo) {
+        val img = when (photo) {
+            is Uri -> com.example.live.ChatImages.fromUri(context, photo)
+            is Bitmap -> kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { com.example.live.ChatImages.fromBitmap(photo) }
+            else -> null
+        }
+        val bmp = img?.let { kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { com.example.live.ChatImages.decode(it.bytes) } }
+        value = if (img != null && bmp != null) PreparedPreview.Ready(img, bmp) else PreparedPreview.Failed
     }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black)) {
-            Row(Modifier.fillMaxWidth().statusBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(Modifier.size(44.dp).tactile(onClick = onDismiss, shape = CircleShape), contentAlignment = Alignment.Center) {
-                    Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
-                }
-                Text("Send photo", color = Color.White, style = MaterialTheme.typography.titleMedium)
+    BackHandler(onBack = onCancel)
+    val send = rememberThrottled(1_000) { (prepared as? PreparedPreview.Ready)?.let { onSend(it.image) } }
+    Column(
+        Modifier
+            .fillMaxSize()
+            .background(Color.Black)
+            // Swallow touches so nothing underneath (chat or call controls) reacts.
+            .pointerInput(Unit) { detectTapGestures { } }
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+    ) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 56.dp).padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(48.dp).tactile(onClick = onCancel, shape = CircleShape), contentAlignment = Alignment.Center) {
+                Icon(Icons.Default.Close, contentDescription = "Cancel", tint = Color.White)
             }
-            Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                val p = preview
-                if (p != null) Image(p.asImageBitmap(), contentDescription = "Photo preview", contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
-                else CircularProgressIndicator(color = Color.White)
+            Text("Send photo", color = Color.White, style = MaterialTheme.typography.titleMedium, modifier = Modifier.padding(start = 4.dp))
+        }
+        Box(Modifier.weight(1f).fillMaxWidth().padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+            when (val p = prepared) {
+                is PreparedPreview.Ready -> Image(
+                    p.bitmap.asImageBitmap(),
+                    contentDescription = "Photo preview",
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier.fillMaxSize()
+                )
+                PreparedPreview.Loading -> CircularProgressIndicator(color = Color.White)
+                PreparedPreview.Failed -> Text(
+                    "Couldn't open that photo. Try another one.",
+                    color = Color.White,
+                    style = MaterialTheme.typography.bodyLarge,
+                    textAlign = androidx.compose.ui.text.style.TextAlign.Center
+                )
             }
-            Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                OuchButton(onClick = onDismiss, style = OuchButtonStyle.SECONDARY, modifier = Modifier.weight(1f)) { Text("Cancel") }
-                OuchButton(onClick = onSend, enabled = preview != null, modifier = Modifier.weight(1f)) {
-                    Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
-                    Text("Send")
-                }
+        }
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            OuchButton(onClick = onCancel, style = OuchButtonStyle.SECONDARY, modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
+                Text("Cancel", maxLines = 1)
+            }
+            OuchButton(onClick = send, enabled = prepared is PreparedPreview.Ready, modifier = Modifier.weight(1f).heightIn(min = 56.dp)) {
+                Icon(Icons.AutoMirrored.Filled.Send, contentDescription = null)
+                Text("Send", maxLines = 1)
             }
         }
     }
 }
 
+/** Pinch-to-zoom photo viewer, drawn in this window with safe-area insets for its close button. */
 @Composable
 private fun FullScreenImage(bitmap: Bitmap, onDismiss: () -> Unit) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offsetX by remember { mutableFloatStateOf(0f) }
     var offsetY by remember { mutableFloatStateOf(0f) }
-    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
-        Box(Modifier.fillMaxSize().background(Color.Black)) {
-            Image(
-                bitmap.asImageBitmap(),
-                contentDescription = "Photo",
-                contentScale = ContentScale.Fit,
-                modifier = Modifier
-                    .fillMaxSize()
-                    .pointerInput(Unit) {
-                        detectTransformGestures { _, pan, zoom, _ ->
-                            scale = (scale * zoom).coerceIn(1f, 5f)
-                            if (scale == 1f) { offsetX = 0f; offsetY = 0f } else { offsetX += pan.x; offsetY += pan.y }
-                        }
+    BackHandler(onBack = onDismiss)
+    Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { } }) {
+        Image(
+            bitmap.asImageBitmap(),
+            contentDescription = "Photo",
+            contentScale = ContentScale.Fit,
+            modifier = Modifier
+                .fillMaxSize()
+                .pointerInput(Unit) {
+                    detectTransformGestures { _, pan, zoom, _ ->
+                        scale = (scale * zoom).coerceIn(1f, 5f)
+                        if (scale == 1f) { offsetX = 0f; offsetY = 0f } else { offsetX += pan.x; offsetY += pan.y }
                     }
-                    .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY)
-            )
-            Box(
-                Modifier.align(Alignment.TopStart).statusBarsPadding().padding(8.dp).size(44.dp)
-                    .tactile(onClick = onDismiss, shape = CircleShape).background(Color.Black.copy(alpha = 0.4f), CircleShape),
-                contentAlignment = Alignment.Center
-            ) { Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White) }
-        }
+                }
+                .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offsetX, translationY = offsetY)
+        )
+        Box(
+            Modifier.align(Alignment.TopStart).windowInsetsPadding(WindowInsets.safeDrawing).padding(8.dp).size(48.dp)
+                .tactile(onClick = onDismiss, shape = CircleShape).background(Color.Black.copy(alpha = 0.4f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) { Icon(Icons.Default.Close, contentDescription = "Close", tint = Color.White) }
     }
 }
 

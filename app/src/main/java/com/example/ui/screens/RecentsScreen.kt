@@ -33,7 +33,12 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.ui.components.tactile
 import androidx.compose.ui.unit.dp
 import com.example.data.CallRecord
 import com.example.live.Countries
@@ -50,7 +55,9 @@ import java.util.Date
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun RecentsScreen(calls: List<CallRecord>, onClear: () -> Unit) {
+fun RecentsScreen(calls: List<CallRecord>, onClear: () -> Unit, onOpen: (CallRecord) -> Unit = {}) {
+    // Hoisted and saveable: coming back from a person's screen restores the scroll position.
+    val listState = rememberLazyListState()
     var confirmClear by rememberSaveable { mutableStateOf(false) }
     Scaffold(
         topBar = {
@@ -79,9 +86,9 @@ fun RecentsScreen(calls: List<CallRecord>, onClear: () -> Unit) {
                     }
                 }
             } else {
-                LazyColumn(contentPadding = PaddingValues(vertical = 8.dp)) {
+                LazyColumn(state = listState, contentPadding = PaddingValues(vertical = 8.dp)) {
                     items(calls, key = { it.id }) { c ->
-                        CallRow(c)
+                        CallRow(c, onClick = { onOpen(c) })
                         HorizontalDivider(Modifier.padding(start = 72.dp))
                     }
                 }
@@ -100,10 +107,11 @@ fun RecentsScreen(calls: List<CallRecord>, onClear: () -> Unit) {
 }
 
 @Composable
-private fun CallRow(c: CallRecord) {
+private fun CallRow(c: CallRecord, onClick: () -> Unit) {
     val mode = LiveMode.fromWire(c.mode) ?: LiveMode.CHAT
     val connected = c.connectedMs > 0
     ListItem(
+        modifier = Modifier.tactile(onClick = onClick, shape = RectangleShape).semantics(mergeDescendants = true) {},
         leadingContent = {
             Icon(
                 iconFor(mode),
@@ -113,7 +121,12 @@ private fun CallRow(c: CallRecord) {
         },
         headlineContent = {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Text("${c.peerNickname} ${Countries.flag(c.peerCountry)}", maxLines = 1)
+                Text(
+                    "${c.peerNickname} ${Countries.flag(c.peerCountry)}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false)
+                )
                 Spacer(Modifier.width(6.dp))
                 IdentityBadge(Identity.fromWire(c.peerIdentity))
             }
@@ -130,7 +143,7 @@ private fun CallRow(c: CallRecord) {
         },
         trailingContent = {
             Column(horizontalAlignment = Alignment.End) {
-                Text(if (connected) formatDuration(c.connectedMs / 1000) else "Not connected", style = MaterialTheme.typography.labelLarge)
+                Text(if (connected) formatDuration(c.connectedMs / 1000) else "Missed", style = MaterialTheme.typography.labelLarge)
                 if (c.costPaise > 0) Text(Money.format(c.costPaise), style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }

@@ -1,6 +1,6 @@
 package com.example.ui
 
-import android.app.Activity
+import androidx.activity.compose.LocalActivity
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxSize
@@ -29,7 +29,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.viewmodel.compose.viewModel
@@ -41,6 +40,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.payments.RazorpayCheckout
 import com.example.ui.screens.OnboardingScreen
+import com.example.ui.screens.PeerProfileScreen
+import com.example.ui.screens.live.IncomingInviteDialog
 import com.example.ui.screens.ProfileScreen
 import com.example.ui.screens.RecentsScreen
 import com.example.ui.screens.SettingsScreen
@@ -90,9 +91,15 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
         }
     }
 
+    // A "talk again" invite rings on top of whatever is showing (it's auto-declined during a session).
+    val invite by live.incomingInvite.collectAsStateWithLifecycle()
+    invite?.let { inv ->
+        IncomingInviteDialog(inv, onAccept = live::acceptInvite, onDecline = live::declineInvite, onPermissionDenied = live::showMessage)
+    }
+
     // While searching, waiting on a code or in a session, that screen takes over: no tabs, no way to wander off.
     when (val s = liveState) {
-        is LiveState.Searching, is LiveState.WaitingForCode -> {
+        is LiveState.Searching, is LiveState.WaitingForCode, is LiveState.Inviting -> {
             Scaffold(snackbarHost = { SnackbarHost(snackbar) }) { p ->
                 Box(Modifier.padding(p)) {
                     val account by live.account.collectAsStateWithLifecycle()
@@ -155,7 +162,22 @@ private fun ActiveNavigation(vm: MainViewModel, session: Session.Active) {
             composable(Tab.LIVE.route) { LiveTab(live, onOpenWallet = { nav.navigateTab(Tab.WALLET) }) }
             composable(Tab.RECENTS.route) {
                 val calls by live.recentCalls.collectAsStateWithLifecycle()
-                RecentsScreen(calls = calls, onClear = live::clearRecents)
+                RecentsScreen(calls = calls, onClear = live::clearRecents, onOpen = { nav.navigate("peer/${it.id}") })
+            }
+            composable("peer/{id}") { entry ->
+                val id = entry.arguments?.getString("id")?.toLongOrNull() ?: -1L
+                val record by remember(id) { live.callRecord(id) }.collectAsStateWithLifecycle(null)
+                val peerId = record?.peerId.orEmpty()
+                val history by remember(peerId) { live.callsWithPeer(peerId) }.collectAsStateWithLifecycle(emptyList())
+                val socketState by live.socketState.collectAsStateWithLifecycle()
+                PeerProfileScreen(
+                    record = record,
+                    history = history,
+                    connected = socketState == com.example.live.SocketState.CONNECTED,
+                    onInvite = live::invite,
+                    onPermissionDenied = live::showMessage,
+                    onBack = { nav.popBackStack() }
+                )
             }
             composable(Tab.WALLET.route) { WalletTab(live, session.profile.nickname) }
             composable(Tab.PROFILE.route) {
@@ -255,7 +277,7 @@ private fun LiveTab(live: LiveViewModel, onOpenWallet: () -> Unit) {
 @Composable
 private fun WalletTab(live: LiveViewModel, nickname: String) {
     val wallet: WalletViewModel = viewModel()
-    val activity = LocalContext.current as? Activity
+    val activity = LocalActivity.current
     val account by live.account.collectAsStateWithLifecycle()
     val balance by wallet.balancePaise.collectAsStateWithLifecycle()
     val entries by wallet.entries.collectAsStateWithLifecycle()

@@ -50,7 +50,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.compose.foundation.border
+import com.example.live.CallMedia
+import com.example.live.CallParticipants
 import com.example.live.Countries
+import com.example.ui.components.rememberThrottled
 import com.example.live.LiveMode
 import com.example.live.MediaState
 import com.example.live.Money
@@ -87,17 +91,25 @@ fun CallScreen(
     val media by (rtc?.state ?: MutableStateFlow(MediaState.CONNECTING)).collectAsState()
     val remote by (rtc?.remoteVideo ?: MutableStateFlow(null)).collectAsState()
     val local by (rtc?.localVideo ?: MutableStateFlow(null)).collectAsState()
-    val micOn by (rtc?.micOn ?: MutableStateFlow(true)).collectAsState()
-    val cameraOn by (rtc?.cameraOn ?: MutableStateFlow(false)).collectAsState()
+    val people by (rtc?.participants ?: MutableStateFlow(CallParticipants.start(call.mode == LiveMode.VIDEO))).collectAsState()
     val speakerOn by (rtc?.speakerOn ?: MutableStateFlow(false)).collectAsState()
     val seconds = rememberElapsedSeconds(call.connectedAt)
     val video = call.mode == LiveMode.VIDEO
+    // Mine and my partner's are separate: each side shows only what that person is sending.
+    val me = people.local
+    val partner = people.remote
+    val micOn = me.audioEnabled
+    val cameraOn = me.videoEnabled
     val remoteTrack = remote
-    val showRemoteVideo = video && remoteTrack != null && media == MediaState.CONNECTED
+    val showRemoteVideo = remoteTrack != null && partner.videoEnabled && media == MediaState.CONNECTED
+    val toggleMic = rememberThrottled(400) { rtc?.setMic(!micOn) }
+    val toggleSpeaker = rememberThrottled(400) { rtc?.setSpeaker(!speakerOn) }
+    val toggleCamera = rememberThrottled(700) { onToggleVideo() }
+    val flip = rememberThrottled(700) { rtc?.switchCamera() }
 
     Box(Modifier.fillMaxSize().background(CallBackground)) {
         if (showRemoteVideo && remoteTrack != null) {
-            VideoView(remoteTrack, mirror = false, modifier = Modifier.fillMaxSize())
+            VideoView(remoteTrack, mirror = CallMedia.MIRROR_REMOTE, modifier = Modifier.fillMaxSize(), name = "remote")
         } else {
             Column(
                 Modifier.align(Alignment.Center).padding(24.dp),
@@ -105,7 +117,18 @@ fun CallScreen(
                 verticalArrangement = Arrangement.spacedBy(16.dp)
             ) {
                 PulsingAvatar(state.peer.nickname, pulsing = call.phase == CallPhase.INCOMING || call.phase == CallPhase.OUTGOING)
+                // Their camera is off (and only theirs): say so instead of showing a frozen frame.
+                if (video && call.phase == CallPhase.ACTIVE && !partner.videoEnabled) {
+                    StatusPill(Icons.Default.VideocamOff, "${state.peer.nickname}'s camera is off")
+                }
             }
+        }
+        if (call.phase == CallPhase.ACTIVE && !partner.audioEnabled) {
+            StatusPill(
+                Icons.Default.MicOff,
+                "${state.peer.nickname} is muted",
+                Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(bottom = 230.dp)
+            )
         }
 
         // Name, status and price on top.
@@ -119,13 +142,13 @@ fun CallScreen(
         ) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 if (call.phase != CallPhase.INCOMING) {
-                    RoundAction(onClick = onMinimize, contentDescription = "Back to chat", size = 44.dp) {
+                    RoundAction(onClick = onMinimize, contentDescription = "Back to chat", size = 48.dp) {
                         Icon(Icons.AutoMirrored.Filled.Chat, contentDescription = null)
                     }
-                } else Spacer(Modifier.size(44.dp))
+                } else Spacer(Modifier.size(48.dp))
                 Spacer(Modifier.weight(1f))
                 if (call.phase == CallPhase.ACTIVE) {
-                    RoundAction(onClick = onReport, contentDescription = "Report", size = 44.dp) { Icon(Icons.Default.Flag, contentDescription = null) }
+                    RoundAction(onClick = onReport, contentDescription = "Report", size = 48.dp) { Icon(Icons.Default.Flag, contentDescription = null) }
                 }
             }
             Text(
@@ -162,8 +185,10 @@ fun CallScreen(
             Box(
                 Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(top = 150.dp, end = 16.dp)
                     .width(108.dp).aspectRatio(3f / 4f).clip(RoundedCornerShape(16.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.35f), RoundedCornerShape(16.dp))
             ) {
-                VideoView(localTrack, mirror = true, modifier = Modifier.fillMaxSize(), onTop = true)
+                // Front camera mirrored like a mirror, rear camera not. Depends on my facing only.
+                VideoView(localTrack, mirror = CallMedia.mirrorLocal(me.facing), modifier = Modifier.fillMaxSize(), name = "local")
             }
         }
 
@@ -195,32 +220,47 @@ fun CallScreen(
             } else {
                 val inCall = call.phase == CallPhase.ACTIVE || call.phase == CallPhase.RECONNECTING
                 Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    Control(if (micOn) Icons.Default.Mic else Icons.Default.MicOff, if (micOn) "Mute" else "Unmute", active = !micOn, enabled = rtc != null) {
-                        rtc?.setMic(!micOn)
-                    }
+                    Control(if (micOn) Icons.Default.Mic else Icons.Default.MicOff, if (micOn) "Mute" else "Unmute", active = !micOn, enabled = rtc != null, onClick = toggleMic)
                     Control(
                         if (speakerOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.Default.PhoneInTalk,
                         if (speakerOn) "Speaker" else "Earpiece",
                         active = speakerOn,
-                        enabled = rtc != null
-                    ) { rtc?.setSpeaker(!speakerOn) }
+                        enabled = rtc != null,
+                        onClick = toggleSpeaker
+                    )
+                    // My camera only. In an audio call, turning it on upgrades the call to video.
                     Control(
-                        if (video) Icons.Default.Videocam else Icons.Default.VideocamOff,
-                        "Video",
-                        active = video,
-                        enabled = inCall
-                    ) { onToggleVideo() }
-                    Control(Icons.Default.Cameraswitch, "Flip", active = false, enabled = video && cameraOn) { rtc?.switchCamera() }
+                        if (cameraOn) Icons.Default.Videocam else Icons.Default.VideocamOff,
+                        if (cameraOn) "Camera on" else "Camera off",
+                        active = cameraOn,
+                        enabled = inCall,
+                        onClick = toggleCamera
+                    )
+                    Control(Icons.Default.Cameraswitch, "Flip", active = false, enabled = cameraOn && rtc != null, onClick = flip)
                     if (call.wholeSession && state.kind == "random" && inCall) {
                         Control(Icons.Default.SkipNext, "Next", active = false, onClick = onNext)
                     }
                 }
                 Spacer(Modifier.height(24.dp))
-                RoundAction(onClick = onEnd, contentDescription = "End call", danger = true, size = 72.dp) {
+                RoundAction(onClick = rememberThrottled(1_000, onEnd), contentDescription = "End call", danger = true, size = 72.dp) {
                     Icon(Icons.Default.CallEnd, contentDescription = null, modifier = Modifier.size(32.dp))
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun StatusPill(icon: ImageVector, text: String, modifier: Modifier = Modifier) {
+    Row(
+        modifier
+            .background(Color.Black.copy(alpha = 0.45f), RoundedCornerShape(50))
+            .padding(horizontal = 14.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Icon(icon, contentDescription = null, tint = Color.White, modifier = Modifier.size(18.dp))
+        Text(text, color = Color.White, style = MaterialTheme.typography.labelLarge)
     }
 }
 

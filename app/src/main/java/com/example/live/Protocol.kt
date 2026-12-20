@@ -44,6 +44,12 @@ sealed interface ServerEvent {
     data class CallModeChanged(val callMode: LiveMode, val byMe: Boolean, val ratePaisePerMinute: Long) : ServerEvent
     data class CallEnded(val reason: String, val callMode: LiveMode?) : ServerEvent
     data class Error(val code: String, val message: String) : ServerEvent
+    /** My "talk again" invite is ringing on [peer]'s phone. */
+    data class DirectRinging(val peer: Peer, val mode: LiveMode) : ServerEvent
+    /** Someone from my Recent Calls wants to talk again. */
+    data class DirectIncoming(val from: Peer, val mode: LiveMode, val ratePaisePerMinute: Long) : ServerEvent
+    /** The invite to me stopped ringing (they cancelled, it timed out, or I started something else). */
+    data class DirectCancelled(val reason: String) : ServerEvent
 }
 
 data class IceServerConfig(val urls: List<String>, val username: String?, val credential: String?)
@@ -73,11 +79,7 @@ object Protocol {
                     kind = o.optString("kind", "random"),
                     initiator = o.optBoolean("initiator"),
                     ratePaisePerMinute = o.optLong("ratePaisePerMinute"),
-                    peer = Peer(
-                        nickname = p.optString("nickname", "Someone"),
-                        identity = Identity.fromWire(p.optString("identity")),
-                        country = p.optString("country")
-                    ),
+                    peer = parsePeer(p),
                     iceServers = parseIceServers(o.optJSONArray("iceServers")),
                     ratesPaise = if (rates == null) emptyMap() else LiveMode.entries.filter { rates.has(it.wire) }.associateWith { rates.optLong(it.wire) }
                 )
@@ -127,9 +129,26 @@ object Protocol {
             "call_mode" -> ServerEvent.CallModeChanged(callMode(o) ?: return null, o.optString("by") == "me", o.optLong("ratePaisePerMinute"))
             "call_ended" -> ServerEvent.CallEnded(o.optString("reason", "ended"), callMode(o))
             "error" -> ServerEvent.Error(o.optString("code"), o.optString("message", "Something went wrong."))
+            "direct_ringing" -> ServerEvent.DirectRinging(
+                parsePeer(o.optJSONObject("peer") ?: JSONObject()),
+                LiveMode.fromWire(o.optString("mode")) ?: return null
+            )
+            "direct_incoming" -> ServerEvent.DirectIncoming(
+                parsePeer(o.optJSONObject("from") ?: JSONObject()),
+                LiveMode.fromWire(o.optString("mode")) ?: return null,
+                o.optLong("ratePaisePerMinute")
+            )
+            "direct_cancelled" -> ServerEvent.DirectCancelled(o.optString("reason"))
             else -> null
         }
     }
+
+    private fun parsePeer(p: JSONObject) = Peer(
+        nickname = p.optString("nickname", "Someone").ifEmpty { "Someone" },
+        identity = Identity.fromWire(p.optString("identity")),
+        country = p.optString("country"),
+        id = p.optString("id")
+    )
 
     private fun callMode(o: JSONObject): LiveMode? = when (o.optString("callMode")) {
         "audio" -> LiveMode.AUDIO
@@ -198,6 +217,42 @@ object Protocol {
     fun callEnd(): String = JSONObject().put("type", "call_end").toString()
 
     fun callSwitch(callMode: LiveMode): String = JSONObject().put("type", "call_switch").put("callMode", callMode.wire).toString()
+
+    /** Invite someone from Recent Calls to a new session. */
+    fun directInvite(peerId: String, mode: LiveMode): String =
+        JSONObject().put("type", "direct_invite").put("peerId", peerId).put("mode", mode.wire).toString()
+
+    fun directAccept(): String = JSONObject().put("type", "direct_accept").toString()
+
+    fun directDecline(): String = JSONObject().put("type", "direct_decline").toString()
+
+    /**
+     * My own camera/mic state, sent over the signalling relay. The server replaces any sender
+     * fields with my real id and the session id before passing it on.
+     */
+    fun mediaState(state: ParticipantMedia): JSONObject = JSONObject()
+        .put("kind", "media_state")
+        .put("video", state.videoEnabled)
+        .put("audio", state.audioEnabled)
+        .put("facing", state.facing.wire)
+
+    /** A partner's media_state, or null if it isn't one, is malformed, or isn't from [expectedSender] in [sessionId]. */
+    fun parseMediaState(data: JSONObject, expectedSender: String, sessionId: String, myId: String = ""): ParticipantMedia? {
+        if (data.optString("kind") != "media_state") return null
+        val sender = data.optString("senderId")
+        val session = data.optString("sessionId")
+        // Never apply my own state as my partner's (an echo of something I sent).
+        if (myId.isNotEmpty() && sender == myId) return null
+        // Servers stamp both. An id that doesn't match the partner (or this session) is dropped.
+        if (expectedSender.isNotEmpty() && sender.isNotEmpty() && sender != expectedSender) return null
+        if (session.isNotEmpty() && session != sessionId) return null
+        if (!data.has("video") || !data.has("audio")) return null
+        return ParticipantMedia(
+            videoEnabled = data.optBoolean("video", true),
+            audioEnabled = data.optBoolean("audio", true),
+            facing = Facing.fromWire(data.optString("facing"))
+        )
+    }
 
     fun leave(): String = JSONObject().put("type", "leave").toString()
 
