@@ -41,6 +41,13 @@ interface CallRecordDao {
     @Query("SELECT * FROM call_history ORDER BY startedAt DESC LIMIT 200")
     fun observeRecent(): Flow<List<CallRecord>>
 
+    @Query("SELECT * FROM call_history WHERE id = :id LIMIT 1")
+    fun observe(id: Long): Flow<CallRecord?>
+
+    /** Every call with one person, newest first. */
+    @Query("SELECT * FROM call_history WHERE peerId = :peerId AND peerId != '' ORDER BY startedAt DESC LIMIT 100")
+    fun observeWithPeer(peerId: String): Flow<List<CallRecord>>
+
     @Insert
     suspend fun insert(record: CallRecord): Long
 

@@ -33,6 +33,9 @@ import org.webrtc.SurfaceTextureHelper
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
 
 /** Process-wide WebRTC objects. Creating a factory is expensive, so it is shared across sessions. */
 object RtcEngine {
@@ -72,7 +75,9 @@ class RtcSession(
     private val initiator: Boolean,
     iceServers: List<IceServerConfig>,
     private val sendSignal: (JSONObject) -> Unit,
-    private val onMediaConnected: (Boolean) -> Unit
+    private val onMediaConnected: (Boolean) -> Unit,
+    /** Called whenever my own camera/mic/facing changes, to tell my partner (as media_state). */
+    private val onLocalMedia: (ParticipantMedia) -> Unit = {}
 ) {
     private val appContext = context.applicationContext
     private val factory = RtcEngine.factory(appContext)
@@ -85,10 +90,9 @@ class RtcSession(
     val localVideo: StateFlow<VideoTrack?> = _localVideo.asStateFlow()
     private val _remoteVideo = MutableStateFlow<VideoTrack?>(null)
     val remoteVideo: StateFlow<VideoTrack?> = _remoteVideo.asStateFlow()
-    private val _micOn = MutableStateFlow(true)
-    val micOn: StateFlow<Boolean> = _micOn.asStateFlow()
-    private val _cameraOn = MutableStateFlow(video)
-    val cameraOn: StateFlow<Boolean> = _cameraOn.asStateFlow()
+    private val _participants = MutableStateFlow(CallParticipants.start(video))
+    /** My state and my partner's, kept apart. See [CallMedia]. */
+    val participants: StateFlow<CallParticipants> = _participants.asStateFlow()
     private val _speakerOn = MutableStateFlow(video)
     val speakerOn: StateFlow<Boolean> = _speakerOn.asStateFlow()
 
@@ -98,6 +102,13 @@ class RtcSession(
     private var videoTrack: VideoTrack? = null
     private var capturer: CameraVideoCapturer? = null
     private var textureHelper: SurfaceTextureHelper? = null
+
+    /**
+     * Camera work (start/stop capture blocks for up to a second, switching is asynchronous) runs on
+     * one background thread, in order. Rapid taps queue up instead of racing, and the UI thread never waits.
+     */
+    private val cameraThread: ExecutorService = Executors.newSingleThreadExecutor { r -> Thread(r, "ouch-camera-ops") }
+    private val switching = AtomicBoolean(false)
 
     /** The video slot used when an audio call turns its camera on (no renegotiation needed). */
     private var videoTransceiver: RtpTransceiver? = null
@@ -148,24 +159,25 @@ class RtcSession(
             if (Camera2Enumerator.isSupported(appContext)) Camera2Enumerator(appContext) else Camera1Enumerator(true)
         val name = enumerator.deviceNames.firstOrNull { enumerator.isFrontFacing(it) } ?: enumerator.deviceNames.firstOrNull()
         if (name == null) {
-            _cameraOn.value = false
+            update(CallMediaEvent.LocalCamera(false))
             return null
         }
         val cap = enumerator.createCapturer(name, null) ?: run {
-            _cameraOn.value = false
+            update(CallMediaEvent.LocalCamera(false))
             return null
         }
         val helper = SurfaceTextureHelper.create("ouch-camera", RtcEngine.eglBase.eglBaseContext)
         val source = factory.createVideoSource(false)
         cap.initialize(helper, appContext, source.capturerObserver)
-        cap.startCapture(1280, 720, 30)
+        cameraThread.execute { runCatching { cap.startCapture(1280, 720, 30) }.onFailure { Log.w(TAG, "startCapture", it) } }
         val track = factory.createVideoTrack("ouch-video", source)
         capturer = cap
         textureHelper = helper
         videoSource = source
         videoTrack = track
         _localVideo.value = track
-        _cameraOn.value = true
+        update(CallMediaEvent.LocalFacing(if (enumerator.isFrontFacing(name)) Facing.FRONT else Facing.REAR))
+        update(CallMediaEvent.LocalCamera(true))
         return track
     }
 
@@ -183,24 +195,78 @@ class RtcSession(
         }
     }
 
+    /** Mutes or unmutes my microphone only. The partner's audio is never touched. */
     fun setMic(on: Boolean) {
+        if (closed) return
         audioTrack.setEnabled(on)
-        _micOn.value = on
+        update(CallMediaEvent.LocalMic(on))
     }
 
+    /**
+     * Turns my camera on or off. Only my video track and capturer change: audio keeps flowing, the
+     * partner's track and renderer are untouched, and the partner is told via media_state so their
+     * phone shows my avatar instead of a frozen frame.
+     */
     fun setCamera(on: Boolean) {
+        if (closed) return
         val track = videoTrack ?: return
+        if (_participants.value.local.videoEnabled == on) return
         track.setEnabled(on)
-        try {
-            if (on) capturer?.startCapture(1280, 720, 30) else capturer?.stopCapture()
-        } catch (e: InterruptedException) {
-            Thread.currentThread().interrupt()
+        val cap = capturer
+        cameraThread.execute {
+            try {
+                if (on) cap?.startCapture(1280, 720, 30) else cap?.stopCapture()
+            } catch (e: InterruptedException) {
+                Thread.currentThread().interrupt()
+            } catch (e: RuntimeException) {
+                Log.w(TAG, "camera ${if (on) "start" else "stop"}", e)
+            }
         }
-        _cameraOn.value = on
+        update(CallMediaEvent.LocalCamera(on))
     }
 
+    /**
+     * Flips my camera between front and rear. Works on my capturer only (the same track keeps
+     * feeding the same sender, so nothing is renegotiated and the partner's video is unaffected).
+     * A flip already in progress makes extra taps a no-op.
+     */
     fun switchCamera() {
-        capturer?.switchCamera(null)
+        if (closed) return
+        val cap = capturer ?: return
+        if (!_participants.value.local.videoEnabled) return
+        if (!switching.compareAndSet(false, true)) return
+        cameraThread.execute {
+            cap.switchCamera(object : CameraVideoCapturer.CameraSwitchHandler {
+                override fun onCameraSwitchDone(isFrontCamera: Boolean) {
+                    switching.set(false)
+                    if (!closed) update(CallMediaEvent.LocalFacing(if (isFrontCamera) Facing.FRONT else Facing.REAR))
+                }
+
+                override fun onCameraSwitchError(error: String?) {
+                    switching.set(false)
+                    Log.w(TAG, "switchCamera failed: $error")
+                }
+            })
+        }
+    }
+
+    /** My partner's own camera/mic, as they reported it. Never changes anything of mine. */
+    fun applyRemote(event: CallMediaEvent) {
+        if (closed) return
+        require(event is CallMediaEvent.Remote || event is CallMediaEvent.RemoteStartedVideo) { "local events go through setCamera/setMic/switchCamera" }
+        _participants.value = CallMedia.reduce(_participants.value, event)
+    }
+
+    /** Sends my current state again (e.g. once media connects, so a late joiner is in sync). */
+    fun announceLocal() {
+        if (!closed) onLocalMedia(_participants.value.local)
+    }
+
+    private fun update(event: CallMediaEvent) {
+        val before = _participants.value
+        val after = CallMedia.reduce(before, event)
+        _participants.value = after
+        if (after.local != before.local && !closed) onLocalMedia(after.local)
     }
 
     fun setSpeaker(on: Boolean) {
@@ -321,6 +387,7 @@ class RtcSession(
                 PeerConnection.PeerConnectionState.CONNECTED -> {
                     _state.value = MediaState.CONNECTED
                     reportConnected(true)
+                    announceLocal()
                 }
                 PeerConnection.PeerConnectionState.DISCONNECTED -> {
                     _state.value = MediaState.RECONNECTING
@@ -360,20 +427,33 @@ class RtcSession(
         _localVideo.value = null
         try {
             peer.dispose()
-            try {
-                capturer?.stopCapture()
-            } catch (e: InterruptedException) {
-                Thread.currentThread().interrupt()
-            }
-            capturer?.dispose()
-            textureHelper?.dispose()
-            videoTrack?.dispose()
-            videoSource?.dispose()
-            audioTrack.dispose()
-            audioSource.dispose()
         } catch (e: Exception) {
-            Log.w(TAG, "WebRTC cleanup", e)
+            Log.w(TAG, "WebRTC peer cleanup", e)
         }
+        // Camera release runs after any queued camera work, off the UI thread, so hanging up never
+        // blocks the screen and the camera indicator always goes off.
+        val cap = capturer
+        val helper = textureHelper
+        val track = videoTrack
+        val source = videoSource
+        cameraThread.execute {
+            try {
+                try {
+                    cap?.stopCapture()
+                } catch (e: InterruptedException) {
+                    Thread.currentThread().interrupt()
+                }
+                cap?.dispose()
+                helper?.dispose()
+                track?.dispose()
+                source?.dispose()
+                audioTrack.dispose()
+                audioSource.dispose()
+            } catch (e: Exception) {
+                Log.w(TAG, "WebRTC media cleanup", e)
+            }
+        }
+        cameraThread.shutdown()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) audioManager.clearCommunicationDevice()
         @Suppress("DEPRECATION")
         audioManager.isSpeakerphoneOn = false

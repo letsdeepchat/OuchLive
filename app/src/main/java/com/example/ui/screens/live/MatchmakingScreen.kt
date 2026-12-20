@@ -52,7 +52,10 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import com.example.live.Countries
+import com.example.ui.components.Avatar
 import com.example.live.LiveMode
 import com.example.ui.components.formatDuration
 import com.example.ui.components.rememberElapsedSeconds
@@ -63,13 +66,14 @@ fun MatchmakingScreen(state: LiveState, myCountry: String, onCancel: () -> Unit)
     BackHandler(onBack = onCancel)
     Box(Modifier.fillMaxSize().systemBarsPadding().padding(24.dp), contentAlignment = Alignment.Center) {
         Column(
-            Modifier.widthIn(max = 480.dp),
+            Modifier.widthIn(max = 480.dp).verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             when (state) {
                 is LiveState.Searching -> Searching(state, myCountry)
                 is LiveState.WaitingForCode -> WaitingForCode(state)
+                is LiveState.Inviting -> Inviting(state)
                 else -> Unit
             }
             Spacer(Modifier.height(8.dp))
@@ -115,6 +119,30 @@ private fun Searching(state: LiveState.Searching, myCountry: String) {
     Text(
         "${state.mode.label} · " + state.wants.joinToString(", ") { "${it.label} (${it.meaning})" },
         style = MaterialTheme.typography.labelMedium,
+        textAlign = TextAlign.Center
+    )
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        CircularProgressIndicator(Modifier.size(14.dp), strokeWidth = 2.dp)
+        Text("  ${formatDuration(elapsed)} · you're not being charged", style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun Inviting(state: LiveState.Inviting) {
+    val elapsed = rememberElapsedSeconds(state.startedAt)
+    Box(contentAlignment = Alignment.Center) {
+        Pulse(state.mode)
+    }
+    Avatar(state.peer.nickname, 56.dp)
+    Text(
+        "${state.peer.nickname} ${Countries.flag(state.peer.country)}",
+        style = MaterialTheme.typography.headlineSmall,
+        textAlign = TextAlign.Center
+    )
+    Text(
+        if (state.ringing) "Ringing… (${state.mode.label.removePrefix("Random ").lowercase()})" else "Calling…",
+        style = MaterialTheme.typography.bodyLarge,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
         textAlign = TextAlign.Center
     )
     Row(verticalAlignment = Alignment.CenterVertically) {

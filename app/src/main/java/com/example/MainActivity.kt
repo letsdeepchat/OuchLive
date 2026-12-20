@@ -34,7 +34,8 @@ class MainActivity : ComponentActivity(), PaymentResultWithDataListener {
             val session by vm.session.collectAsStateWithLifecycle()
             val profile = (session as? Session.Active)?.profile
             val dark = profile?.darkMode ?: isSystemInDarkTheme()
-            val secure = profile?.blockScreenshots ?: true
+            // BuildConfig.SCREENSHOT_BLOCKING is the master switch; the Settings toggle applies only when it's on.
+            val secure = BuildConfig.SCREENSHOT_BLOCKING && (profile?.blockScreenshots ?: true)
 
             LaunchedEffect(secure) {
                 if (secure) window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)

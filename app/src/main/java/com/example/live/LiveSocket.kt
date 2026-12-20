@@ -76,7 +76,7 @@ class LiveSocket(
 
     private fun scheduleReconnect() {
         if (!wanted) return
-        val wait = (1000L shl attempt.coerceAtMost(4)).coerceAtMost(15_000L)
+        val wait = com.example.domain.Backoff.delayMs(attempt) { bound -> kotlin.random.Random.nextLong(bound) }
         attempt++
         reconnectJob?.cancel()
         reconnectJob = scope.launch {

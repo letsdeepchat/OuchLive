@@ -49,11 +49,30 @@ object ChatImages {
                     decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
                 }
             } else {
-                @Suppress("DEPRECATION")
-                android.provider.MediaStore.Images.Media.getBitmap(context.contentResolver, uri)
+                decodeSampled(context, uri) ?: return@runCatching null
             }
             fromBitmap(bitmap)
         }.getOrNull()
+    }
+
+    /**
+     * Android 7–8: reads the size first, then decodes at a power-of-two sample size, so a 50 MP photo
+     * never loads at full resolution (the old MediaStore.getBitmap did, which could run out of memory).
+     */
+    private fun decodeSampled(context: Context, uri: Uri): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize(bounds.outWidth, bounds.outHeight) }
+        return context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
+    }
+
+    /** Largest power of two that keeps the long side at or above [maxEdge] (the exact scale happens after). */
+    fun sampleSize(width: Int, height: Int, maxEdge: Int = MAX_EDGE): Int {
+        var sample = 1
+        val longest = maxOf(width, height)
+        while (longest / (sample * 2) >= maxEdge) sample *= 2
+        return sample
     }
 
     fun fromBitmap(source: Bitmap): PreparedImage {
@@ -86,8 +105,19 @@ class MediaCache(private val context: Context, private val api: LiveApi, private
     fun voiceFile(key: String): File? = File(dir, "$key.m4a").takeIf { it.exists() && it.length() > 0 }
 
     /** Keeps my own photo under the id it will have, so it shows instantly instead of re-downloading. */
-    fun putImage(key: String, bytes: ByteArray) {
-        ChatImages.decode(bytes)?.let { images.put(key, it) }
+    suspend fun putImage(key: String, bytes: ByteArray) {
+        withContext(Dispatchers.Default) { ChatImages.decode(bytes) }?.let { images.put(key, it) }
+        _version.value++
+    }
+
+    /** Keeps an already-prepared bitmap (the preview's), so it isn't decoded a second time. */
+    fun putBitmap(key: String, bitmap: Bitmap) {
+        images.put(key, bitmap)
+        _version.value++
+    }
+
+    suspend fun putVoiceBytes(key: String, bytes: ByteArray) {
+        withContext(Dispatchers.IO) { File(dir, "$key.m4a").writeBytes(bytes) }
         _version.value++
     }
 

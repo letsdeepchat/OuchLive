@@ -67,6 +67,8 @@ CREATE TABLE IF NOT EXISTS sessions (
   billed_ms     INTEGER NOT NULL DEFAULT 0
 );
 
+CREATE INDEX IF NOT EXISTS sessions_pair ON sessions(user_a, user_b);
+
 CREATE TABLE IF NOT EXISTS blocks (
   blocker     TEXT NOT NULL,
   blocked     TEXT NOT NULL,
@@ -336,6 +338,14 @@ export class Store {
 
   block(blocker: string, blocked: string, now = Date.now()): void {
     this.db.prepare("INSERT OR IGNORE INTO blocks (blocker, blocked, created_at) VALUES (?,?,?)").run(blocker, blocked, now);
+  }
+
+  /** Whether these two people have ever been put in a session together. */
+  haveMet(a: string, b: string): boolean {
+    const r = this.db
+      .prepare("SELECT 1 FROM sessions WHERE (user_a = ? AND user_b = ?) OR (user_a = ? AND user_b = ?) LIMIT 1")
+      .get(a, b, b, a);
+    return r !== undefined;
   }
 
   isBlockedEitherWay(a: string, b: string): boolean {

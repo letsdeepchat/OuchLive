@@ -616,3 +616,109 @@ test("ending a session removes its photos and voice notes", async () => {
   a.close();
   b.close();
 });
+
+test("matched carries the partner's stable id", async () => {
+  const { a, b, ua, ub } = await chatPair("PEERID");
+  // chatPair already consumed matched; check via a fresh pair instead.
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.send({ type: "join_code", code: "PEERI2", mode: "chat" });
+  await a.next("code_waiting");
+  b.send({ type: "join_code", code: "PEERI2", mode: "chat" });
+  assert.equal((await a.next("matched")).peer.id, ub.id);
+  assert.equal((await b.next("matched")).peer.id, ua.id);
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("media_state is relayed stamped with the sender and session, and malformed ones are dropped", async () => {
+  const { a, b, ua, sessionId } = await chatPair("MSTATE");
+  a.send({ type: "call_start", callMode: "video" });
+  await b.next("call_incoming");
+  b.send({ type: "call_accept" });
+  await a.next("call_accepted");
+  await b.next("call_accepted");
+  // A spoofed senderId is replaced by the real sender; unknown facing falls back to front.
+  a.send({ type: "signal", data: { kind: "media_state", video: false, audio: true, facing: "rear", senderId: "someone-else" } });
+  const got = await b.next("signal", (m) => m.data.kind === "media_state");
+  assert.deepEqual(got.data, { kind: "media_state", senderId: ua.id, sessionId, video: false, audio: true, facing: "rear" });
+  a.send({ type: "signal", data: { kind: "media_state", video: "no", audio: true } });
+  a.send({ type: "signal", data: { kind: "media_state", video: true, audio: true, facing: "sideways" } });
+  const next = await b.next("signal", (m) => m.data.kind === "media_state");
+  assert.equal(next.data.video, true);
+  assert.equal(next.data.facing, "front");
+  // Never echoed back to the sender.
+  await sleep(100);
+  assert.equal(a.inbox.filter((m) => m.type === "signal").length, 0);
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+  a.close();
+  b.close();
+});
+
+test("talk again: invite someone from a past session, they accept, and a direct session starts", async () => {
+  const { a, b, ua, ub } = await chatPair("AGAIN1");
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+
+  a.send({ type: "direct_invite", peerId: ub.id, mode: "audio" });
+  const ringing = await a.next("direct_ringing");
+  assert.equal(ringing.peer.id, ub.id);
+  const incoming = await b.next("direct_incoming");
+  assert.equal(incoming.from.id, ua.id);
+  assert.equal(incoming.mode, "audio");
+  b.send({ type: "direct_accept" });
+  const ma = await a.next("matched");
+  const mb = await b.next("matched");
+  assert.equal(ma.kind, "direct");
+  assert.equal(ma.mode, "audio");
+  assert.equal(ma.initiator, true);
+  assert.equal(mb.peer.id, ua.id);
+  a.send({ type: "leave" });
+  await b.next("session_ended");
+
+  // Declined, and timed out.
+  b.send({ type: "direct_invite", peerId: ua.id, mode: "chat" });
+  await a.next("direct_incoming");
+  a.send({ type: "direct_decline" });
+  assert.equal((await b.next("search_cancelled")).reason, "direct_declined");
+  assert.equal((await a.next("direct_cancelled")).reason, "direct_declined");
+  b.send({ type: "direct_invite", peerId: ua.id, mode: "chat" });
+  await a.next("direct_incoming");
+  assert.equal((await b.next("search_cancelled", () => true, 2000)).reason, "direct_no_answer");
+  assert.equal((await a.next("direct_cancelled")).reason, "direct_no_answer");
+
+  // The inviter cancels: the ringing stops on the other phone.
+  b.send({ type: "direct_invite", peerId: ua.id, mode: "chat" });
+  await a.next("direct_incoming");
+  b.send({ type: "cancel_search" });
+  await b.next("search_cancelled");
+  assert.equal((await a.next("direct_cancelled")).reason, "direct_cancelled");
+  a.close();
+  b.close();
+});
+
+test("talk again is refused for strangers, offline people and blocked people", async () => {
+  const ua = await user();
+  const stranger = await user();
+  const a = await Peer.open(ua.token);
+  a.send({ type: "direct_invite", peerId: stranger.id, mode: "chat" });
+  assert.equal((await a.next("error")).code, "peer_unknown");
+  a.send({ type: "direct_invite", peerId: ua.id, mode: "chat" });
+  assert.equal((await a.next("error")).code, "peer_unknown");
+
+  const { a: x, b: y, ua: ux, ub: uy } = await chatPair("AGAIN2");
+  x.send({ type: "leave" });
+  await y.next("session_ended");
+  y.close();
+  await sleep(100);
+  x.send({ type: "direct_invite", peerId: uy.id, mode: "chat" });
+  assert.equal((await x.next("error")).code, "peer_offline");
+  store.block(uy.id, ux.id);
+  x.send({ type: "direct_invite", peerId: uy.id, mode: "chat" });
+  assert.equal((await x.next("error")).code, "peer_unavailable");
+  x.close();
+  a.close();
+});

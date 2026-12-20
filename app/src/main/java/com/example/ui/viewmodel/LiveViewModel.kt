@@ -45,6 +45,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.UUID
 
+/** A "talk again" invite ringing on this phone. */
+data class IncomingInvite(val from: Peer, val mode: LiveMode, val ratePaisePerMinute: Long)
+
 /** Where a call is, from this phone's point of view. */
 enum class CallPhase { OUTGOING, INCOMING, CONNECTING, ACTIVE, RECONNECTING }
 
@@ -70,6 +73,9 @@ sealed interface LiveState {
     ) : LiveState
 
     data class WaitingForCode(val mode: LiveMode, val code: String) : LiveState
+
+    /** Ringing someone from Recent Calls. [ringing] once the server confirmed it reached their phone. */
+    data class Inviting(val peer: Peer, val mode: LiveMode, val ringing: Boolean, val startedAt: Long) : LiveState
 
     data class InSession(
         val sessionId: String,
@@ -115,6 +121,9 @@ sealed interface LiveState {
  * The server is the source of truth for matching, calls and billing; this class only reflects it.
  */
 class LiveViewModel(application: Application) : AndroidViewModel(application) {
+    private companion object {
+        const val ECHO_TIMEOUT_MS = 15_000L
+    }
 
     private val services = LiveServices.get(application)
     private val accountDao = services.db.liveAccountDao()
@@ -136,6 +145,10 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     val recentCalls: StateFlow<List<CallRecord>> = callDao.observeRecent()
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5_000), emptyList())
 
+    fun callRecord(id: Long) = callDao.observe(id)
+
+    fun callsWithPeer(peerId: String) = callDao.observeWithPeer(peerId)
+
     private val _state = MutableStateFlow<LiveState>(LiveState.Idle)
     val state: StateFlow<LiveState> = _state.asStateFlow()
 
@@ -147,6 +160,13 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _rtc = MutableStateFlow<RtcSession?>(null)
     val rtc: StateFlow<RtcSession?> = _rtc.asStateFlow()
+
+    private val _incomingInvite = MutableStateFlow<IncomingInvite?>(null)
+    /** Someone from Recent Calls wants to talk again (shown as a ringing card on any tab). */
+    val incomingInvite: StateFlow<IncomingInvite?> = _incomingInvite.asStateFlow()
+
+    /** My own server id (from the hello), to drop anything that is really an echo of me. */
+    private var myUserId: String = ""
 
     private val _message = MutableStateFlow<String?>(null)
     /** One-off messages for a snackbar. */
@@ -291,7 +311,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                 delay(60_000)
                 if (pendingAction != null) {
                     pendingAction = null
-                    if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode) _state.value = LiveState.Idle
+                    if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode || _state.value is LiveState.Inviting) _state.value = LiveState.Idle
                     _message.value = "Can't reach OuchLive right now. Check your internet connection."
                 }
             }
@@ -306,6 +326,36 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         lastWants = wants
         _state.value = LiveState.Searching(mode, wants, worldwide = false, startedAt = System.currentTimeMillis())
         whenConnected { socket.send(Protocol.search(mode, wants)) }
+    }
+
+    /**
+     * "Talk again" from Recent Calls: rings [peerId] if they're online and free. Only works with people
+     * I've been connected to before (the server checks), and never with blocked people.
+     */
+    fun invite(peer: Peer, mode: LiveMode) {
+        if (peer.id.isEmpty()) {
+            _message.value = "This call was saved by an older version of the app, so ${peer.nickname} can't be reached from here."
+            return
+        }
+        if (_state.value !is LiveState.Idle) return
+        _state.value = LiveState.Inviting(peer, mode, ringing = false, startedAt = System.currentTimeMillis())
+        whenConnected { socket.send(Protocol.directInvite(peer.id, mode)) }
+    }
+
+    fun acceptInvite() {
+        _incomingInvite.value ?: return
+        _incomingInvite.value = null
+        if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode || _state.value is LiveState.Inviting) {
+            pendingAction = null
+            _state.value = LiveState.Idle
+        }
+        if (!socket.send(Protocol.directAccept())) _message.value = "Not connected."
+    }
+
+    fun declineInvite() {
+        _incomingInvite.value ?: return
+        _incomingInvite.value = null
+        socket.send(Protocol.directDecline())
     }
 
     fun cancelSearch() {
@@ -333,7 +383,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     fun leave() {
         when (_state.value) {
             is LiveState.InSession -> if (!socket.send(Protocol.leave())) onConnectionLost()
-            is LiveState.Searching, is LiveState.WaitingForCode -> cancelSearch()
+            is LiveState.Searching, is LiveState.WaitingForCode, is LiveState.Inviting -> cancelSearch()
             else -> Unit
         }
     }
@@ -363,18 +413,67 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
 
     // ---- chat ----------------------------------------------------------
 
+    /** What I sent, kept until the server confirms it, so a failed message can be retried with one tap. */
+    private sealed interface Outgoing {
+        data class Text(val text: String) : Outgoing
+        class Image(val img: PreparedImage) : Outgoing
+        class Voice(val bytes: ByteArray, val durationMs: Long) : Outgoing
+    }
+    private val outgoing = mutableMapOf<String, Outgoing>()
+
     fun sendChat(raw: String) {
         val s = _state.value as? LiveState.InSession ?: return
         val text = raw.trim().take(1000)
         if (text.isEmpty()) return
         val clientId = UUID.randomUUID().toString()
-        if (!socket.send(Protocol.chat(text, clientId))) {
-            _message.value = "Not connected. Your message wasn't sent."
-            return
-        }
         lastTypingSent = 0
         val pending = LiveMessage(id = clientId, fromMe = true, text = text, sentAt = System.currentTimeMillis(), clientId = clientId, delivery = Delivery.SENDING)
         _state.value = s.copy(messages = s.messages + pending)
+        outgoing[clientId] = Outgoing.Text(text)
+        sendText(clientId, text)
+    }
+
+    private fun sendText(clientId: String, text: String) {
+        if (!socket.send(Protocol.chat(text, clientId))) {
+            markFailed(clientId)
+            return
+        }
+        failIfNotEchoed(clientId)
+    }
+
+    /** A message the server hasn't confirmed within [ECHO_TIMEOUT_MS] is shown as failed (tap to retry). */
+    private fun failIfNotEchoed(clientId: String) {
+        viewModelScope.launch {
+            delay(ECHO_TIMEOUT_MS)
+            markFailed(clientId)
+        }
+    }
+
+    /** Sends a failed message, photo or voice note again. */
+    fun retry(clientId: String) {
+        val item = outgoing[clientId] ?: return
+        _state.update { s ->
+            if (s !is LiveState.InSession) return@update s
+            s.copy(messages = s.messages.map { if (it.clientId == clientId && it.delivery == Delivery.FAILED) it.copy(delivery = Delivery.SENDING) else it })
+        }
+        when (item) {
+            is Outgoing.Text -> sendText(clientId, item.text)
+            is Outgoing.Image -> viewModelScope.launch { uploadImage(clientId, item.img) }
+            is Outgoing.Voice -> viewModelScope.launch { uploadVoice(clientId, item.bytes, item.durationMs) }
+        }
+    }
+
+    /** Uploads with up to 3 tries, backing off (with jitter) between network failures. */
+    private suspend fun uploadWithRetry(kind: MessageKind, type: String, bytes: ByteArray): Result<String> {
+        val token = account.value?.token ?: return Result.failure(IllegalStateException("Not signed in."))
+        var last: Result<String> = Result.failure(IllegalStateException("Not sent."))
+        for (attempt in 0 until 3) {
+            last = api.uploadMedia(token, kind, type, bytes)
+            val err = last.exceptionOrNull() ?: return last
+            if (err is LiveApiException && err.code != "network") return last
+            if (attempt < 2) delay(com.example.domain.Backoff.delayMs(attempt, baseMs = 800, capMs = 5_000) { kotlin.random.Random.nextLong(it) })
+        }
+        return last
     }
 
     private var lastTypingSent = 0L
@@ -401,34 +500,28 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         if (socket.send(Protocol.receipt("read", unread.takeLast(100)))) readSent.addAll(unread)
     }
 
-    fun sendImage(uri: Uri) {
+    /** Sends a photo that the preview already prepared (scaled and compressed off the UI thread). */
+    fun sendImage(img: PreparedImage) {
         viewModelScope.launch {
-            val img = ChatImages.fromUri(getApplication(), uri)
-            if (img == null) _message.value = "Couldn't open that photo." else sendPrepared(img)
+            val s = _state.value as? LiveState.InSession ?: return@launch
+            val clientId = UUID.randomUUID().toString()
+            media.putImage(clientId, img.bytes)
+            val pending = LiveMessage(
+                id = clientId, fromMe = true, text = "", sentAt = System.currentTimeMillis(), clientId = clientId,
+                kind = MessageKind.IMAGE, width = img.width, height = img.height, localPath = clientId, delivery = Delivery.SENDING
+            )
+            _state.value = s.copy(messages = s.messages + pending)
+            outgoing[clientId] = Outgoing.Image(img)
+            uploadImage(clientId, img)
         }
     }
 
-    fun sendImage(bitmap: Bitmap) {
-        viewModelScope.launch {
-            val img = withContext(Dispatchers.Default) { ChatImages.fromBitmap(bitmap) }
-            sendPrepared(img)
-        }
-    }
-
-    private suspend fun sendPrepared(img: PreparedImage) {
-        val s = _state.value as? LiveState.InSession ?: return
-        val token = account.value?.token ?: return
-        val clientId = UUID.randomUUID().toString()
-        media.putImage(clientId, img.bytes)
-        val pending = LiveMessage(
-            id = clientId, fromMe = true, text = "", sentAt = System.currentTimeMillis(), clientId = clientId,
-            kind = MessageKind.IMAGE, width = img.width, height = img.height, localPath = clientId, delivery = Delivery.SENDING
-        )
-        _state.value = s.copy(messages = s.messages + pending)
-        api.uploadMedia(token, MessageKind.IMAGE, "image/jpeg", img.bytes)
+    private suspend fun uploadImage(clientId: String, img: PreparedImage) {
+        uploadWithRetry(MessageKind.IMAGE, "image/jpeg", img.bytes)
             .onSuccess { mediaId ->
                 media.putImage(mediaId, img.bytes)
                 if (!socket.send(Protocol.chatImage(mediaId, img.width, img.height, clientId))) markFailed(clientId)
+                else failIfNotEchoed(clientId)
             }
             .onFailure {
                 markFailed(clientId)
@@ -474,7 +567,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
         val s = _state.value as? LiveState.InSession ?: return
-        val token = account.value?.token ?: return
+        if (account.value?.token == null) return
         val clientId = UUID.randomUUID().toString()
         media.putVoice(clientId, file)
         val pending = LiveMessage(
@@ -483,18 +576,23 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         )
         _state.value = s.copy(messages = s.messages + pending)
         viewModelScope.launch {
-            val bytes = withContext(Dispatchers.IO) { file.readBytes() }
-            api.uploadMedia(token, MessageKind.VOICE, "audio/mp4", bytes)
-                .onSuccess { mediaId ->
-                    media.putVoice(mediaId, file)
-                    if (!socket.send(Protocol.chatVoice(mediaId, duration, clientId))) markFailed(clientId)
-                }
-                .onFailure {
-                    markFailed(clientId)
-                    _message.value = it.message
-                }
-            withContext(Dispatchers.IO) { file.delete() }
+            val bytes = withContext(Dispatchers.IO) { file.readBytes().also { file.delete() } }
+            outgoing[clientId] = Outgoing.Voice(bytes, duration)
+            uploadVoice(clientId, bytes, duration)
         }
+    }
+
+    private suspend fun uploadVoice(clientId: String, bytes: ByteArray, duration: Long) {
+        uploadWithRetry(MessageKind.VOICE, "audio/mp4", bytes)
+            .onSuccess { mediaId ->
+                media.putVoiceBytes(mediaId, bytes)
+                if (!socket.send(Protocol.chatVoice(mediaId, duration, clientId))) markFailed(clientId)
+                else failIfNotEchoed(clientId)
+            }
+            .onFailure {
+                markFailed(clientId)
+                _message.value = it.message
+            }
     }
 
     /** Fetches a photo or voice note the first time a bubble shows it. */
@@ -552,21 +650,28 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
         else if (!socket.send(Protocol.callEnd())) onConnectionLost()
     }
 
-    /** Camera on/off. In an audio call, turning it on makes it a video call (and the video rate applies). */
+    /**
+     * My camera on/off, and only mine (WhatsApp/Telegram behaviour). My partner's camera and video
+     * are never touched: they're told through media_state and show my avatar instead.
+     *
+     * Billing follows whether anyone is sending video: turning my camera on in an audio call
+     * upgrades it to the video rate; when both cameras end up off it drops back to the audio rate.
+     */
     fun toggleVideo() {
         val s = _state.value as? LiveState.InSession ?: return
         val call = s.call ?: return
         val rtc = _rtc.value ?: return
         if (call.phase != CallPhase.ACTIVE && call.phase != CallPhase.RECONNECTING) return
-        if (call.mode == LiveMode.AUDIO) {
-            // Audio -> video: the video rate applies from now on.
-            if (!socket.send(Protocol.callSwitch(LiveMode.VIDEO))) return
+        val people = rtc.participants.value
+        if (!people.local.videoEnabled) {
+            if (call.mode == LiveMode.AUDIO) {
+                if (!socket.send(Protocol.callSwitch(LiveMode.VIDEO))) return
+                rtc.setSpeaker(true)
+            }
             rtc.setVideo(true)
-            rtc.setSpeaker(true)
         } else {
-            // Video -> audio: both cameras go off and the lower audio rate applies.
-            if (!socket.send(Protocol.callSwitch(LiveMode.AUDIO))) return
             rtc.setVideo(false)
+            if (call.mode == LiveMode.VIDEO && !people.remote.videoEnabled) socket.send(Protocol.callSwitch(LiveMode.AUDIO))
         }
     }
 
@@ -584,7 +689,8 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                 initiator = initiator,
                 iceServers = iceServers,
                 sendSignal = { data -> socket.send(Protocol.signal(data)) },
-                onMediaConnected = { connected -> socket.send(Protocol.media(connected)) }
+                onMediaConnected = { connected -> socket.send(Protocol.media(connected)) },
+                onLocalMedia = { mine -> socket.send(Protocol.signal(Protocol.mediaState(mine))) }
             )
             true
         } catch (t: Throwable) {
@@ -597,13 +703,17 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun onEvent(e: ServerEvent) {
         when (e) {
-            is ServerEvent.Hello -> _balance.value = e.balancePaise
+            is ServerEvent.Hello -> {
+                _balance.value = e.balancePaise
+                myUserId = e.userId
+            }
             is ServerEvent.Searching -> _state.update { s ->
                 if (s is LiveState.Searching) s.copy(worldwide = e.phase == "global") else s
             }
             is ServerEvent.SearchCancelled -> {
                 if (e.reason == "code_expired") _message.value = "Nobody joined with that code. It has expired."
-                if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode) _state.value = LiveState.Idle
+                if (e.reason.startsWith("direct_") && _state.value is LiveState.Inviting) _message.value = com.example.live.endReasonText(e.reason)
+                if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode || _state.value is LiveState.Inviting) _state.value = LiveState.Idle
             }
             is ServerEvent.CodeWaiting -> _state.value = LiveState.WaitingForCode(e.mode, e.code)
             is ServerEvent.Matched -> onMatched(e)
@@ -620,7 +730,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                     if (m.fromMe && m.id in ids && m.delivery.ordinal < newer.ordinal && m.delivery != Delivery.FAILED) m.copy(delivery = newer) else m
                 })
             }
-            is ServerEvent.Signal -> _rtc.value?.onSignal(e.data)
+            is ServerEvent.Signal -> onSignal(e)
             is ServerEvent.Billing -> {
                 e.balancePaise?.let { _balance.value = it }
                 _state.update { s ->
@@ -673,21 +783,60 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             is ServerEvent.CallModeChanged -> {
                 val s = _state.value as? LiveState.InSession ?: return
                 val c = s.call ?: return
-                if (!e.byMe) {
-                    if (e.callMode == LiveMode.VIDEO) _message.value = "${s.peer.nickname} turned on video. Tap the camera to show yours."
-                    else _rtc.value?.setVideo(false)
-                }
                 _state.value = s.copy(call = c.copy(mode = e.callMode, ratePaisePerMinute = e.ratePaisePerMinute))
+                if (!e.byMe) {
+                    val rtc = _rtc.value
+                    if (e.callMode == LiveMode.VIDEO) {
+                        // Their camera came on. Mine stays exactly as it was.
+                        rtc?.applyRemote(com.example.live.CallMediaEvent.RemoteStartedVideo)
+                        if (rtc?.participants?.value?.local?.videoEnabled != true) {
+                            _message.value = "${s.peer.nickname} turned on video. Tap the camera to show yours."
+                        }
+                    } else if (rtc?.participants?.value?.local?.videoEnabled == true) {
+                        // An older app switched the call to audio. My camera is still on, so keep the
+                        // call (and its rate) at video rather than switching my camera off for them.
+                        socket.send(Protocol.callSwitch(LiveMode.VIDEO))
+                    }
+                }
+            }
+            is ServerEvent.DirectRinging -> _state.update { s ->
+                if (s is LiveState.Inviting) s.copy(peer = e.peer.copy(id = e.peer.id.ifEmpty { s.peer.id }), ringing = true) else s
+            }
+            is ServerEvent.DirectIncoming -> {
+                if (_state.value is LiveState.InSession) {
+                    socket.send(Protocol.directDecline())
+                } else {
+                    _incomingInvite.value = IncomingInvite(e.from, e.mode, e.ratePaisePerMinute)
+                }
+            }
+            is ServerEvent.DirectCancelled -> {
+                if (_incomingInvite.value != null && e.reason == "direct_no_answer") {
+                    _message.value = "Missed invite from ${_incomingInvite.value?.from?.nickname}."
+                }
+                _incomingInvite.value = null
             }
             is ServerEvent.CallEnded -> onCallEnded(e)
             is ServerEvent.Error -> onError(e)
         }
     }
 
+    /** Offer/answer/ICE go to WebRTC; my partner's media_state goes to their slot only. */
+    private fun onSignal(e: ServerEvent.Signal) {
+        val rtc = _rtc.value ?: return
+        val s = _state.value as? LiveState.InSession ?: return
+        if (e.data.optString("kind") == "media_state") {
+            val theirs = Protocol.parseMediaState(e.data, expectedSender = s.peer.id, sessionId = s.sessionId, myId = myUserId)
+            if (theirs != null) rtc.applyRemote(com.example.live.CallMediaEvent.Remote(theirs))
+            return
+        }
+        rtc.onSignal(e.data)
+    }
+
     private fun onChat(msg: LiveMessage) {
         val s = _state.value as? LiveState.InSession ?: return
         val messages = if (msg.fromMe) {
             val local = s.messages.firstOrNull { it.fromMe && it.clientId != null && it.clientId == msg.clientId }
+            msg.clientId?.let { outgoing.remove(it) }
             val echoed = msg.copy(localPath = local?.localPath, delivery = Delivery.SENT)
             if (local != null) s.messages.map { if (it === local) echoed else it } else s.messages + echoed
         } else {
@@ -701,6 +850,8 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun onMatched(e: ServerEvent.Matched) {
+        _incomingInvite.value = null
+        outgoing.clear()
         closeRtc()
         media.clear()
         readSent.clear()
@@ -756,6 +907,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
                         sessionId = s.sessionId,
                         mode = s.mode.wire,
                         kind = s.kind,
+                        peerId = s.peer.id,
                         peerNickname = s.peer.nickname,
                         peerIdentity = s.peer.identity?.wire ?: "",
                         peerCountry = s.peer.country,
@@ -780,8 +932,12 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
             "replaced" -> onConnectionLost()
         }
         // Errors that stop a search put the screen back where the person can act on them.
-        if (e.code in setOf("insufficient_balance", "bad_filter", "bad_mode", "bad_code", "code_mode_mismatch", "code_unavailable", "already_in_session")) {
-            if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode) _state.value = LiveState.Idle
+        if (e.code in setOf(
+                "insufficient_balance", "bad_filter", "bad_mode", "bad_code", "code_mode_mismatch", "code_unavailable", "already_in_session",
+                "peer_unknown", "peer_unavailable", "peer_offline", "peer_busy", "invite_gone", "unknown_type"
+            )
+        ) {
+            if (_state.value is LiveState.Searching || _state.value is LiveState.WaitingForCode || _state.value is LiveState.Inviting) _state.value = LiveState.Idle
         }
         // A call I tried to start was refused: drop the ringing screen.
         if (e.code in setOf("insufficient_balance", "call_in_progress", "bad_call_mode")) {
@@ -795,7 +951,7 @@ class LiveViewModel(application: Application) : AndroidViewModel(application) {
     private fun onConnectionLost() {
         when (val s = _state.value) {
             is LiveState.InSession -> onEnded("you_disconnected", s.connectedAt?.let { System.currentTimeMillis() - it } ?: 0, null)
-            is LiveState.Searching, is LiveState.WaitingForCode -> if (pendingAction == null) {
+            is LiveState.Searching, is LiveState.WaitingForCode, is LiveState.Inviting -> if (pendingAction == null) {
                 _state.value = LiveState.Idle
                 _message.value = "Connection lost. Try again."
             }

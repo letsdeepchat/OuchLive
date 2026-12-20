@@ -8,6 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -85,7 +86,16 @@ fun SettingsScreen(
                 OuchButton(onClick = { nicknameError = onSaveNickname(nickname) }, style = OuchButtonStyle.SECONDARY) { Text("Save nickname") }
                 HorizontalDivider()
                 SwitchRow("Dark mode", profile.darkMode, onDarkMode)
-                SwitchRow("Block screenshots and screen recording", profile.blockScreenshots, onBlockScreenshots)
+                if (com.example.BuildConfig.SCREENSHOT_BLOCKING) {
+                    SwitchRow("Block screenshots and screen recording", profile.blockScreenshots, onBlockScreenshots)
+                } else {
+                    SwitchRow("Block screenshots and screen recording", checked = false, onChange = {}, enabled = false)
+                    Text(
+                        "Screenshots are allowed in this test build so you can report UI issues.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
                 HorizontalDivider()
                 Text("About", style = MaterialTheme.typography.titleMedium)
                 Text(
@@ -131,9 +141,9 @@ fun SettingsScreen(
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween) {
+private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    Row(Modifier.fillMaxWidth().heightIn(min = 48.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         Text(label, modifier = Modifier.weight(1f))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Switch(checked = checked, onCheckedChange = onChange, enabled = enabled)
     }
 }

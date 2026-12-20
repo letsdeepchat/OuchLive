@@ -1,5 +1,6 @@
 package com.example.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Entity
 import androidx.room.Index
 import androidx.room.PrimaryKey
@@ -25,12 +26,14 @@ data class LiveAccount(
 )
 
 /** A finished live session, kept on this device only for the Recent Calls screen. */
-@Entity(tableName = "call_history", indices = [Index("startedAt")])
+@Entity(tableName = "call_history", indices = [Index("startedAt"), Index("peerId")])
 data class CallRecord(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val sessionId: String,
     val mode: String,
     val kind: String,
+    /** The partner's stable server id, so a row can open their screen and invite them again. "" for rows saved before v4. */
+    @ColumnInfo(defaultValue = "") val peerId: String = "",
     val peerNickname: String,
     val peerIdentity: String,
     val peerCountry: String,

@@ -40,6 +40,19 @@ const MEDIA_GRACE_MS = 60_000;
  */
 type RoomState = "pending" | "live" | "paused" | "ended";
 
+/** random: matchmaker. code: both typed the same room code. direct: one invited the other from Recent Calls. */
+type RoomKind = "random" | "code" | "direct";
+
+/** A "talk again" invite from Recent Calls, ringing on the other person's phone. */
+interface DirectInvite {
+  from: string;
+  to: string;
+  mode: Mode;
+  timer: NodeJS.Timeout;
+}
+
+const FACINGS = new Set(["front", "rear"]);
+
 /**
  * ringing:    an in-chat call offered to the partner. Billed at the chat rate only.
  * connecting: accepted (or a random audio/video session just matched); WebRTC is connecting. Not billed at the call rate.
@@ -70,7 +83,7 @@ class Room {
   readonly members: readonly [string, string];
   /** What the two people matched for. Chat sessions can add calls; audio/video sessions are a call from the start. */
   readonly mode: Mode;
-  readonly kind: "random" | "code";
+  readonly kind: RoomKind;
   state: RoomState = "pending";
   call: Call | null = null;
   readonly mediaUp = new Set<string>();
@@ -81,7 +94,7 @@ class Room {
   seq = 0;
   lowBalanceWarned = new Set<string>();
 
-  constructor(a: string, b: string, mode: Mode, kind: "random" | "code") {
+  constructor(a: string, b: string, mode: Mode, kind: RoomKind) {
     this.members = [a, b];
     this.mode = mode;
     this.kind = kind;
@@ -147,6 +160,8 @@ export class Hub {
   private readonly announced = new Map<string, "regional" | "global">();
   private readonly matchmaker: Matchmaker;
   private readonly sweeper: NodeJS.Timeout;
+  private readonly invitesFrom = new Map<string, DirectInvite>();
+  private readonly invitesTo = new Map<string, DirectInvite>();
   private readonly billingPeriodMs: number;
   private readonly iceServers: (userId: string) => object[];
   private readonly media: MediaStore | null;
@@ -200,6 +215,7 @@ export class Hub {
       this.endRoom(room, { [room.members[0]]: "server_shutdown", [room.members[1]]: "server_shutdown" });
     }
     for (const w of this.codeWaits.values()) clearTimeout(w.expires);
+    for (const inv of this.invitesFrom.values()) clearTimeout(inv.timer);
   }
 
   /** The session a user is in right now, if any. Used to authorise media uploads. */
@@ -243,6 +259,12 @@ export class Hub {
         return this.onCallEnd(client);
       case "call_switch":
         return this.onCallSwitch(client, m);
+      case "direct_invite":
+        return this.onDirectInvite(client, m);
+      case "direct_accept":
+        return this.onDirectAccept(client);
+      case "direct_decline":
+        return this.onDirectDecline(client);
       case "leave":
         return this.onLeave(client);
       case "report":
@@ -304,6 +326,7 @@ export class Hub {
   /** Removes the user from the random queue and any room-code wait. Returns whether they were in either. */
   private leaveQueues(userId: string): boolean {
     let was = this.matchmaker.remove(userId);
+    if (this.clearInvites(userId)) was = true;
     const code = this.codeOf.get(userId);
     if (code) {
       const w = this.codeWaits.get(code);
@@ -373,15 +396,98 @@ export class Hub {
     client.send({ type: "code_waiting", code, mode, expiresInMs: this.config.roomCodeTtlMs });
   }
 
+  // ---- talk again (Recent Calls) --------------------------------------
+
+  private onDirectInvite(client: Client, m: Record<string, unknown>): void {
+    const mode = m.mode;
+    if (!isMode(mode)) return this.error(client, "bad_mode", "Mode must be chat, audio or video.");
+    const me = client.user.id;
+    const peerId = typeof m.peerId === "string" ? m.peerId : "";
+    const peer = peerId && peerId !== me ? this.store.getUser(peerId) : null;
+    // Only people you've already been connected with, so ids can't be used to cold-call strangers.
+    if (!peer || !this.store.haveMet(me, peerId)) {
+      return this.error(client, "peer_unknown", "You can only reconnect with people you've talked to before.");
+    }
+    if (this.store.isBlockedEitherWay(me, peerId)) return this.error(client, "peer_unavailable", "This person isn't available.");
+    if (!this.canStart(client, mode)) return;
+    const pc = this.clients.get(peerId);
+    if (!pc) return this.error(client, "peer_offline", `${peer.nickname} isn't online right now. Try again later.`);
+    if (this.roomOf.has(peerId) || this.invitesTo.has(peerId) || this.invitesFrom.has(peerId)) {
+      return this.error(client, "peer_busy", `${peer.nickname} is busy right now. Try again in a bit.`);
+    }
+    this.leaveQueues(me);
+    const timer = setTimeout(() => this.endInvite(invite, "direct_no_answer"), this.config.ringTimeoutMs);
+    timer.unref();
+    const invite: DirectInvite = { from: me, to: peerId, mode, timer };
+    this.invitesFrom.set(me, invite);
+    this.invitesTo.set(peerId, invite);
+    const card = (u: User) => ({ id: u.id, nickname: u.nickname, identity: u.identity, country: u.country });
+    client.send({ type: "direct_ringing", mode, peer: card(peer), expiresInMs: this.config.ringTimeoutMs });
+    pc.send({ type: "direct_incoming", mode, from: card(client.user), ratePaisePerMinute: this.config.ratesPaise[mode], expiresInMs: this.config.ringTimeoutMs });
+  }
+
+  private onDirectAccept(client: Client): void {
+    const me = client.user.id;
+    const invite = this.invitesTo.get(me);
+    if (!invite) return this.error(client, "invite_gone", "That invite has ended.");
+    if (!this.canStart(client, invite.mode)) return this.endInvite(invite, "direct_declined");
+    if (!this.clients.has(invite.from)) return this.endInvite(invite, "direct_unavailable");
+    // Taken off the books quietly first, so clearing the queues below doesn't announce a cancel.
+    clearTimeout(invite.timer);
+    this.invitesFrom.delete(invite.from);
+    this.invitesTo.delete(me);
+    this.leaveQueues(invite.from);
+    this.leaveQueues(me);
+    this.startRoom(invite.from, me, invite.mode, "direct");
+  }
+
+  private onDirectDecline(client: Client): void {
+    const invite = this.invitesTo.get(client.user.id);
+    if (invite) this.endInvite(invite, "direct_declined");
+  }
+
+  /** Stops an invite and tells both sides. [reason] is what the inviter sees. */
+  private endInvite(invite: DirectInvite, reason: string): void {
+    if (this.invitesFrom.get(invite.from) !== invite) return;
+    clearTimeout(invite.timer);
+    this.invitesFrom.delete(invite.from);
+    this.invitesTo.delete(invite.to);
+    this.clients.get(invite.from)?.send({ type: "search_cancelled", reason });
+    this.clients.get(invite.to)?.send({ type: "direct_cancelled", reason });
+  }
+
+  /** Drops any invite this person sent or received. Returns whether there was one. */
+  private clearInvites(userId: string): boolean {
+    let was = false;
+    const out = this.invitesFrom.get(userId);
+    if (out) {
+      clearTimeout(out.timer);
+      this.invitesFrom.delete(userId);
+      this.invitesTo.delete(out.to);
+      this.clients.get(out.to)?.send({ type: "direct_cancelled", reason: "direct_cancelled" });
+      was = true;
+    }
+    const inc = this.invitesTo.get(userId);
+    if (inc) {
+      clearTimeout(inc.timer);
+      this.invitesTo.delete(userId);
+      this.invitesFrom.delete(inc.from);
+      this.clients.get(inc.from)?.send({ type: "search_cancelled", reason: "direct_unavailable" });
+    }
+    return was;
+  }
+
   // ---- rooms -----------------------------------------------------------
 
-  private startRoom(a: string, b: string, mode: Mode, kind: "random" | "code"): void {
+  private startRoom(a: string, b: string, mode: Mode, kind: RoomKind): void {
     const ca = this.clients.get(a);
     const cb = this.clients.get(b);
     if (a === b || !ca || !cb || this.roomOf.has(a) || this.roomOf.has(b)) {
       // Should not happen (queues are cleared on disconnect), but never create a room with a missing member.
       return;
     }
+    this.clearInvites(a);
+    this.clearInvites(b);
     const room = new Room(a, b, mode, kind);
     this.roomOf.set(a, room);
     this.roomOf.set(b, room);
@@ -408,7 +514,8 @@ export class Hub {
         initiator,
         ratePaisePerMinute: this.config.ratesPaise[mode],
         ratesPaise: this.config.ratesPaise,
-        peer: { nickname: peer.user.nickname, identity: peer.user.identity, country: peer.user.country },
+        // The partner's stable id lets the app keep Recent Calls per person and invite them again later.
+        peer: { id: peer.user.id, nickname: peer.user.nickname, identity: peer.user.identity, country: peer.user.country },
         iceServers: room.isCallSession ? this.iceServers(self.user.id) : [],
       });
     }
@@ -795,7 +902,23 @@ export class Hub {
     if (!room || !room.call || room.call.state === "ringing" || room.state === "ended") return;
     const data = m.data;
     if (typeof data !== "object" || data === null) return;
-    const kind = (data as Record<string, unknown>).kind;
+    const d = data as Record<string, unknown>;
+    const kind = d.kind;
+    if (kind === "media_state") {
+      // One person's own camera/mic state. Rebuilt here and stamped with the sender, so the partner's app
+      // applies it to that person only and can drop anything that isn't from this session.
+      if (typeof d.video !== "boolean" || typeof d.audio !== "boolean") return;
+      const out = {
+        kind: "media_state",
+        senderId: client.user.id,
+        sessionId: room.id,
+        video: d.video,
+        audio: d.audio,
+        facing: typeof d.facing === "string" && FACINGS.has(d.facing) ? d.facing : "front",
+      };
+      this.clients.get(room.peerOf(client.user.id))?.send({ type: "signal", data: out });
+      return;
+    }
     if (kind !== "offer" && kind !== "answer" && kind !== "ice" && kind !== "restart") return;
     if (JSON.stringify(data).length > MAX_SIGNAL_BYTES) return this.error(client, "too_large", "Signal too large.");
     this.clients.get(room.peerOf(client.user.id))?.send({ type: "signal", data });
